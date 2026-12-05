@@ -10,6 +10,8 @@ README.md
 CLAUDE.md
 CONVENTION.md
 AGENTS.md
+# The shared tor2dbear rules, vendored (see CLAUDE.md → Shared rules).
+.shared
 sources.json
 board.config.json
 roadmap

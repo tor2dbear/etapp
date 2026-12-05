@@ -5,6 +5,10 @@ backend and no API keys. The truth is plain markdown in git; you read the
 markdown/JSON and write through the CLI or by editing files. This file is the
 agent-agnostic entry point; `CLAUDE.md` adds Claude-Code-specific notes.
 
+> **In a repository with a `.shared/` folder**, read `.shared/AGENTS.md`
+> first — its house rules apply to every change — and `CLAUDE.md` for the repository's own notes
+> and local deviations. A copy of this file without `.shared/` beside it has neither.
+
 ## The one rule
 
 > **Write through to git/markdown. Never introduce a second source of truth.**
