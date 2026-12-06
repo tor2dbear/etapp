@@ -7,6 +7,7 @@ wrangler.jsonc
 package.json
 package-lock.json
 README.md
+docs
 CLAUDE.md
 CONVENTION.md
 AGENTS.md
