@@ -265,8 +265,13 @@ function resolveHierarchy(items) {
 
 function sortItems(a, b) {
   // Manual `order` first (lower = higher), then freshest `updated`, then title.
-  const ao = a.order ?? Number.POSITIVE_INFINITY;
-  const bo = b.order ?? Number.POSITIVE_INFINITY;
+  // `??` alone was not enough: it catches null and undefined but passes NaN straight
+  // through, and a comparator that returns NaN is read as 0 — so one puck with a
+  // junk `order` silently reordered *other* pucks, differently depending on the order
+  // they arrived in. The adapters now normalize `order` to a finite number or null;
+  // this keeps the comparator total whatever reaches it.
+  const ao = Number.isFinite(a.order) ? a.order : Number.POSITIVE_INFINITY;
+  const bo = Number.isFinite(b.order) ? b.order : Number.POSITIVE_INFINITY;
   if (ao !== bo) return ao - bo;
   if (a.updated !== b.updated) return (b.updated || "").localeCompare(a.updated || "");
   return a.title.localeCompare(b.title);
@@ -335,6 +340,45 @@ async function main() {
     );
   }
 
+  // The same safety one level down. The guard above only fires when *every* source
+  // failed, which is the rare shape; one source going quiet is the common one, and it
+  // republished the board without that repo's pucks. Everything pointing into it —
+  // every cross-repo `parent` and `depends` — then resolved to nothing and committed
+  // a false `parent-missing` / `depends-missing`, while the digest read an untroubled
+  // "0 items".
+  //
+  // The test is the count, not whether anything threw. Keying on `error` looked
+  // stricter and caught almost nothing: `repo.list()` answers a 404 with `[]` and a
+  // missing local directory with `[]`, so a repo gone private, a renamed default
+  // branch and a moved `roadmap/` — the ways this actually happens — all arrive as a
+  // clean zero. A source that had pucks last run and has none now is the thing worth
+  // flagging, however quietly it got there.
+  //
+  // What happens next differs from the product, where this was written. There the
+  // harvest commits `data/` and a previous run is always at hand, so refusing to write
+  // was the safe answer. This instance builds `data/` fresh in CI and never commits it
+  // back: the file read here is a snapshot frozen in August. Throwing against that
+  // would stop every hourly deploy for good the day one of its sources emptied its
+  // roadmap, and turn every non-owner PR red the moment a private source was skipped.
+  // So the regression is recorded as that source's error instead — the same way a
+  // source that fails outright is — which `pr-preview.yml` fails the gate on (unless
+  // it skipped the source on purpose), and the digest prints. The board still deploys
+  // with every source that answered, as `sync.yml` promises.
+  //
+  // A repo that has legitimately emptied its roadmap trips this too, which is the
+  // right way round: that is a person's decision to confirm, not a silent one to
+  // discover later.
+  const prev = await readJsonIfExists(path.join(ROOT, "data", "roadmap.json"));
+  for (const s of sources) {
+    if (s.count > 0 || s.error) continue;
+    const before = prev && (prev.sources || []).find((p) => p.repo === s.repo);
+    if (before && before.count > 0) {
+      s.error = `returned no pucks, but had ${before.count} in the previous payload — ` +
+        "unreachable, or its roadmap was emptied on purpose";
+      console.error(`  ⚠ ${s.repo}: ${s.error}`);
+    }
+  }
+
   // Reconcile pucks that link an issue against its real GitHub state.
   // ROADMAP_ISSUE_STATES names a JSON file of {"owner/repo#123": "open"|"closed"} and
   // answers from it instead of the network. A seam for fixtures, not an authoring path:
@@ -384,7 +428,6 @@ async function main() {
   // disk (everything except the timestamp), keep the previous generatedAt so the
   // output is byte-for-byte unchanged. Otherwise the hourly sync would commit a
   // new timestamp every run and spam history with no-op changes.
-  const prev = await readJsonIfExists(path.join(ROOT, "data", "roadmap.json"));
   if (prev && sameContent(prev, payload)) {
     payload.generatedAt = prev.generatedAt;
   }
@@ -439,6 +482,11 @@ function renderDigest(payload) {
   for (const s of payload.sources) {
     const kind = s.native ? "native pucks" : `adapted (${s.adapter})`;
     lines.push(`- **[${s.name}](${s.url})** — ${s.count} items, ${kind}. ${s.blurb}`);
+    // A failed source says so here. `error` was carried in the payload all along but
+    // rendered nowhere, so the committed digest read "0 items, adapted (pucks)" for a
+    // repo whose harvest had actually fallen over — the one reader most likely to
+    // notice was the only one not told.
+    if (s.error) lines.push(`  - ⚠ harvest failed: ${s.error}`);
   }
   lines.push("");
 

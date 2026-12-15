@@ -81,6 +81,12 @@ order: 10
 | `owner`   | no       | GitHub handle of the owner, e.g. `octocat`. Renders as an avatar on the card and a profile link in the modal. A field, not an assignee database. |
 | `agent`   | no       | Discipline this puck is routed to (`backend`, `design`, `research`, …) — the PO-layer's routing state. A handle, not an orchestrator: a runner reads it from git and picks the matching `agents/<name>.md` profile. Set with `roadmap agent <slug> <name>`. |
 
+The frontmatter is YAML, and is read the way YAML reads it. A list may also be written as
+a block sequence (`tags:` followed by `  - editor` lines), and the CLI keeps whichever
+spelling it finds. A `#` after whitespace starts a comment, so a value that opens with one
+(`title: #123`) is empty — quote it. A value that is not a number where a number is
+expected (`order: high`) is read as absent, not guessed at.
+
 ---
 
 ## Body
