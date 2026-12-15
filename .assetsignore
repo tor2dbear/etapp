@@ -2,6 +2,7 @@
 # Only the board itself ships: index.html, format.js, app.js, styles.css, data/, ROADMAP.md.
 .git
 .gitignore
+__pycache__
 .assetsignore
 wrangler.jsonc
 package.json

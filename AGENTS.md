@@ -175,6 +175,12 @@ roadmap depends <slug> +deploy-simplification +tor2dbear/pia-terminal#vfs
 roadmap depends <slug> -deploy-simplification      # or --clear for all
 ```
 
+`auth` and `you/repo#auth`, written from inside `you/repo`, are the **same
+reference** and count as one blocker — not two. The same holds for `parent`. The board
+and the harvester always know which repo a puck is in; the CLI knows it from `repo:` in
+`roadmap/README.md` (or `--repo` / `ROADMAP_REPO`), and without it treats every
+qualified reference as another repo's.
+
 A reference that resolves to nothing is flagged `depends-missing` **and keeps
 blocking** — otherwise the board would call the puck ready while its author thinks
 it is blocked. A loop flags `dependency-cycle` on every puck in it: no single link

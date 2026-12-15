@@ -337,7 +337,7 @@ finds (a `## Roadmap` checklist, a `## Vidare`/"Next" prose section) and marks
 those cards `adapted`. To get full fidelity:
 
 1. Copy [`templates/roadmap-README.md`](templates/roadmap-README.md) to the
-   repo's `roadmap/README.md`.
+   repo's `roadmap/README.md`, and set its `repo:` to the repo's `owner/repo`.
 2. For each roadmap item, create `roadmap/<slug>.md` from
    [`templates/puck.md`](templates/puck.md). Map existing states:
    shipped/`✅` → `status: done`; committed → `next`; wishlist → `later`;
