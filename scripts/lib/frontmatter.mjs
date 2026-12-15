@@ -17,12 +17,22 @@ const {
   encodeNumber,
   encodeScalar,
   fieldSpan,
+  formatLine,
+  formatValue,
+  frontmatterRange,
   parseList,
+  removeField,
+  replaceBody,
+  setField,
+  splitText,
   stripComment,
   stripQuotes,
 } = globalThis.__PUCK_FORMAT__;
 
-export { encodeItem, encodeNumber, encodeScalar, fieldSpan, parseList, stripComment, stripQuotes };
+export {
+  encodeItem, encodeNumber, encodeScalar, fieldSpan, formatLine, formatValue, frontmatterRange,
+  parseList, removeField, replaceBody, setField, splitText, stripComment, stripQuotes,
+};
 
 function parseScalar(raw) {
   const v = stripComment(raw);
@@ -31,7 +41,8 @@ function parseScalar(raw) {
   // to open with `[` is a string, not a list.
   //
   // Double-quoted is JSON-decoded because that is what the writer produces —
-  // `formatValue` in the CLI quotes a title via `JSON.stringify`. Reading it back with
+  // format.js's `encodeScalar`, shared by the CLI and the board, quotes via
+  // `JSON.stringify`. Reading it back with
   // a plain slice left the escapes in the value, so a title with a quote in it came
   // back corrupted and got written corrupted the next time. The round trip has to
   // close on the same rules at both ends.
@@ -95,7 +106,11 @@ export function parseFrontmatter(text) {
     const key = line.slice(0, idx).trim();
     if (!key) continue;
     data[key] = parseScalar(line.slice(idx + 1));
-    seqKey = data[key] === "" ? key : null;
+    // Only a value that is *absent* opens a sequence — the same test fieldSpan uses to
+    // decide where a field ends. Asking the decoded value instead let `title: ""` open
+    // one, so the reader took the items below as the title while the writers replaced
+    // only the header line: the two disagreed about where the field ended.
+    seqKey = stripComment(line.slice(idx + 1)) === "" ? key : null;
   }
   return { data, body: body.trim() };
 }
