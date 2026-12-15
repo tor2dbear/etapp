@@ -128,8 +128,11 @@ and `:` alignment is honoured).
 Outside that subset — raw HTML, images, `---` rules, footnotes — nothing is
 interpreted: **the line is shown as you typed it, on its own line.** It is never
 folded into the paragraph around it, which is the one promise that matters when
-you write something the board does not know. `tests/markdown.fixture.md` is the
-text that holds all of this to it.
+you write something the board does not know. Any line ending does — LF, CRLF or CR.
+In the tool's own repository, two texts hold the renderer to all of this:
+`tests/markdown.fixture.md`, which its test suite renders and checks, and
+`tests/markdown.contract.md`, which CI renders in every line ending and judges with a
+real HTML parser on every pull request.
 
 ---
 
