@@ -3028,7 +3028,9 @@
     var kids = document.body.children;
     for (var i = 0; i < kids.length; i++) {
       var n = kids[i];
-      var off = !!top && top.indexOf(n) === -1;
+      // The toast is a live region and never takes focus: hidden with the rest, a panel's error
+      // (a failed save in Settings, which reports only through the toast) would be silent.
+      var off = !!top && top.indexOf(n) === -1 && !n.hasAttribute("data-live");
       if ("inert" in n) n.inert = off;
       // Pre-`inert` browsers get the screen-reader half, which is the part a scrim
       // can't do at all. Tab is handled by the sheet's own trap either way.
@@ -11087,7 +11089,15 @@
 
 
   // Toast
-  var toastEl, toastTimer;
+  // The slot exists from the start, as a polite live region. A screen reader announces a
+  // change to a region it already knows; one created at the moment of the first message,
+  // as this used to be, has nothing to compare against and stays silent — so "Synced" and
+  // every commit receipt went unheard.
+  var toastEl = el("div", "toast"), toastTimer;
+  toastEl.setAttribute("role", "status");
+  toastEl.setAttribute("aria-live", "polite");
+  toastEl.setAttribute("data-live", ""); // left out of applyInert: heard over a panel too
+  document.body.appendChild(toastEl);
   // Every clause that promises the commit will become live somewhere. `live in ~1 min` is
   // the hourly harvest; `live after next sync` is the same promise worded for a delete
   // and for the workspace settings. The demo makes no commit, so both are untrue there —
@@ -11100,7 +11110,6 @@
   var DEMO_PROMISE = / — live (?:in ~1 min|after next sync)/g;
   function toast(msg, isErr) {
     if (DEMO) msg = String(msg).replace(DEMO_PROMISE, " — in this browser only");
-    if (!toastEl) { toastEl = el("div", "toast"); document.body.appendChild(toastEl); }
     toastEl.textContent = msg;
     toastEl.className = "toast show" + (isErr ? " err" : "");
     clearTimeout(toastTimer);

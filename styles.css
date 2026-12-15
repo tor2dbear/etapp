@@ -1412,7 +1412,8 @@ body.board-locked:not(.x) .port > .board:not(.x) > .column > .cards { overflow: 
 
 /* toast */
 .toast {
-  position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 20px);
+  /* Above the home indicator where the page reaches under it (viewport-fit=cover); 0 elsewhere. */
+  position: fixed; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom, 0px)); transform: translate(-50%, 20px);
   /* `width: max-content` is load-bearing, not a tidy-up. A fixed box with `left` and no
      `right` gets its shrink-to-fit width from `left` to the containing block's right
      edge — half the viewport — so `max-width` was unreachable and every long message
