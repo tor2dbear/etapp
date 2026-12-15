@@ -30,7 +30,7 @@ make a worse Linear. The moat is being **git-native and agent-native**.
 each repo (roadmap/*.md)  ──harvest──▶  data/roadmap.json · ROADMAP.md
                                               │
                                               ▼
-                          index.html + app.js + styles.css  → the board
+                index.html + format.js + app.js + styles.css  → the board
 ```
 
 ## Deploy your own — only GitHub needed
