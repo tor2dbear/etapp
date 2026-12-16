@@ -4721,7 +4721,7 @@
     body.innerHTML = renderMd(item.body || "(no details)");
     overview.appendChild(body);
 
-    if (ghToken() && item.native) {
+    if (editable) { // the rail's gate: a body edit is a write like the rest
       var editBtn = el("button", "linklike body-edit", "Edit body");
       editBtn.insertBefore(icon("edit", "inline"), editBtn.firstChild);
       editBtn.type = "button";
@@ -9921,7 +9921,11 @@
     // before writableRepos/readOnlyRepos are assigned (they mean "not checked yet").
     return (writableRepos == null || writableRepos.has(repo)) && !(readOnlyRepos && readOnlyRepos.has(repo));
   }
-  function canWrite(item) { return canWriteRepo(item.repo); }
+  // Pucks whose file on the board is not the one in the repo any more: not editable until
+  // the next harvest (the folder copy of a duplicate slug, once its flat twin is deleted).
+  var awaitingFile = dict();
+  var deleting = dict(); // puck id → the file a delete of it is on its way to remove
+  function canWrite(item) { return !(awaitingFile && awaitingFile[item.id]) && canWriteRepo(item.repo); }
   // Writing is not the same question as *creating*. A `checklist`/`prose` source can be
   // perfectly writable and still be the wrong place for a new file: the harvester runs
   // that repo's own adapter, which reads one file and one section and has never heard of
@@ -10012,6 +10016,11 @@
     return run;
   }
   function writePuckNow(item, message, edit) {
+    // Queued before a delete promoted another file to this puck: the edit was meant for the
+    // deleted file, and must not land in the one that is left.
+    if (awaitingFile[item.id]) {
+      return Promise.reject(new Error(item.sourcePath + " takes over at the next sync — nothing was saved until then"));
+    }
     var token = ghToken();
     var api = "https://api.github.com/repos/" + item.repo + "/contents/" + item.sourcePath.split("/").map(encodeURIComponent).join("/");
     var branch = branchOf(item);
@@ -10249,6 +10258,11 @@
     // of the query the board rendered — render first and you drew an empty board for a
     // scope about to be removed. Nothing prunes anything now, so the order is only
     // habit; it is kept because the counts should not lag the board by a frame either.
+    for (var j = 0; j < arguments.length; j++) {
+      var ed = typeof arguments[j] === "string" ? itemById(arguments[j]) : arguments[j];
+      if (ed) syncOwnSignals(ed);
+    }
+    recomputeDeps();
     refreshNav();
     renderBoard();
     for (var i = 0; i < arguments.length; i++) {
@@ -10360,7 +10374,7 @@
     if (priority === (item.priority || null) || !ghToken()) return;
     var edit = beginEdit(item, "priority", item.priority), place = rowPlace(item);
     item.priority = priority; item.updated = today();
-    renderBoard(); reopenIfOpen(item);
+    rederive(item); renderBoard(); reopenIfOpen(item);
     if (place) place();
     toast("Saving…");
     commitPriority(item, priority)
@@ -10369,7 +10383,7 @@
         var back = rowPlace(item), was = editFailed(edit);
         if (was) { item.priority = was.value; item.updated = was.updated; }
         noteWriteError(item, err);
-        renderBoard(); reopenIfOpen(item);
+        rederive(item); renderBoard(); reopenIfOpen(item);
         if (back) back();
         toast("✗ " + err.message, true);
       });
@@ -10386,7 +10400,7 @@
     if (agent === (item.agent || null) || !ghToken()) return;
     var edit = beginEdit(item, "agent", item.agent), place = rowPlace(item);
     item.agent = agent; item.updated = today();
-    renderBoard(); buildAgentChips(); reopenIfOpen(item);
+    rederive(item); renderBoard(); buildAgentChips(); reopenIfOpen(item);
     if (place) place();
     toast("Saving…");
     commitAgent(item, agent)
@@ -10395,7 +10409,7 @@
         var back = rowPlace(item), was = editFailed(edit);
         noteWriteError(item, err);
         if (was) { item.agent = was.value; item.updated = was.updated; }
-        renderBoard(); buildAgentChips(); reopenIfOpen(item);
+        rederive(item); renderBoard(); buildAgentChips(); reopenIfOpen(item);
         if (back) back();
         toast("✗ " + err.message, true);
       });
@@ -10427,7 +10441,7 @@
     if (!ghToken() || tags.join(",") === (item.tags || []).join(",")) return;
     var prev = item.tags || [], edit = beginEdit(item, "tags", prev);
     item.tags = tags; item.updated = today();
-    renderBoard(); reopenIfOpen(item);
+    rederive(item); renderBoard(); reopenIfOpen(item);
     toast("Saving…");
     commitTags(item, tags, prev)
       .then(function (written) {
@@ -10444,7 +10458,7 @@
         var was = editFailed(edit);
         if (was) { item.tags = was.value; item.updated = was.updated; }
         noteWriteError(item, err);
-        renderBoard(); reopenIfOpen(item);
+        rederive(item); renderBoard(); reopenIfOpen(item);
         toast("✗ " + err.message, true);
       });
   }
@@ -10459,7 +10473,7 @@
     if (date === (item.target || null) || !ghToken()) return;
     var edit = beginEdit(item, "target", item.target), place = rowPlace(item);
     item.target = date; item.updated = today();
-    renderBoard(); reopenIfOpen(item);
+    rederive(item); renderBoard(); reopenIfOpen(item);
     if (place) place();
     toast("Saving…");
     commitTarget(item, date)
@@ -10468,7 +10482,7 @@
         var back = rowPlace(item), was = editFailed(edit);
         if (was) { item.target = was.value; item.updated = was.updated; }
         noteWriteError(item, err);
-        renderBoard(); reopenIfOpen(item);
+        rederive(item); renderBoard(); reopenIfOpen(item);
         if (back) back();
         toast("✗ " + err.message, true);
       });
@@ -10681,6 +10695,40 @@
   // `relink`/`recountParent` already make for `children`/`progress`: an optimistic
   // edit has to derive what the harvester derives, or the board contradicts itself
   // between an edit and the next sync.
+  // Everything the harvester derives from a puck's own fields, derived again after an
+  // optimistic edit, so the board does not contradict itself until the next harvest: a
+  // blocker marked done left its dependants blocked, a target moved into the future kept
+  // `target-passed`, an unlinked issue kept `issue-closed`, a cleared parent kept
+  // `parent-missing`. The harvester stays the authority on the flags that need the whole
+  // graph (`parent-cycle` while a parent is still named, `dependency-cycle`,
+  // `slug-duplicate`); the rules here are `computeSignals`' in harvest.mjs, stated twice
+  // like the rollup's — change one, change the other (`tests/write.test.mjs` drives them).
+  function rederive(item) {
+    syncOwnSignals(item);
+    recountParent(item && item.parentRef);
+    recomputeDeps();
+    refreshNav(); // the sidebar counts flagged and ready pucks, so they move with this
+  }
+  var STALE_DAYS = table({ now: 21, next: 60 });
+  var OWN_FLAGS = table({ stale: 1, "issue-closed": 1, "issue-open": 1, "target-passed": 1 });
+  function syncOwnSignals(item) {
+    if (!item) return;
+    var out = (item.signals || []).filter(function (g) {
+      if (OWN_FLAGS[g.type]) return false;
+      // No parent named, so nothing can be missing or looping.
+      return !(item.parent == null && (g.type === "parent-missing" || g.type === "parent-cycle"));
+    });
+    var ds = daysSince(item.updated);
+    if (STALE_DAYS[item.status] && ds != null && ds > STALE_DAYS[item.status]) out.push({ type: "stale" });
+    if (item.issueState === "closed" && !TERMINAL[item.status]) out.push({ type: "issue-closed" });
+    if (item.issueState === "open" && item.status === "done") out.push({ type: "issue-open" });
+    if (item.target && !TERMINAL[item.status]) {
+      var dt = daysSince(item.target);
+      if (dt != null && dt > 0) out.push({ type: "target-passed" });
+    }
+    item.signals = out;
+    syncRollupSignals(item);
+  }
   function syncRollupSignals(item) {
     if (!item) return;
     var out = (item.signals || []).filter(function (s) { return s.type.indexOf("rollup-") !== 0; });
@@ -10791,7 +10839,7 @@
     item.depends = refs;
     item.updated = today();
     recomputeDeps();
-    renderBoard(); reopenIfOpen(item);
+    rederive(item); renderBoard(); reopenIfOpen(item);
     toast("Saving…");
     commitDepends(item, refs, message, prev)
       .then(function (written) {
@@ -10806,7 +10854,7 @@
         if (was) { item.depends = was.value; item.updated = was.updated; }
         recomputeDeps();
         noteWriteError(item, err);
-        renderBoard(); reopenIfOpen(item);
+        rederive(item); renderBoard(); reopenIfOpen(item);
         toast("✗ " + err.message, true);
       });
   }
@@ -11094,22 +11142,28 @@
     return wrap;
   }
 
-  function changeIssue(item, number) {
+  // `state` is the new issue's state when the caller knows it (one just created is open).
+  // Set after beginEdit has recorded the old pair: set before, a failed link rolled back
+  // to the old number with the new state, and the flags were derived from that mix.
+  function changeIssue(item, number, state) {
     number = number || null;
     if (number === (item.issue || null) || !ghToken()) return;
     var edit = beginEdit(item, "issue", { issue: item.issue, state: item.issueState });
     item.issue = number;
-    if (number == null) item.issueState = null; // unknown until reharvest
+    // Another issue's state is not this one's: unknown until the harvest reconciles it,
+    // or `issue-closed` would follow the old issue onto the new number.
+    item.issueState = number == null ? null : state || null;
+    var setState = item.issueState; // this edit's own: a later link replaces item.issueState
     item.updated = today();
-    renderBoard(); reopenIfOpen(item);
+    rederive(item); renderBoard(); reopenIfOpen(item);
     toast("Saving…");
     commitIssue(item, number)
-      .then(function () { editWritten(edit, { issue: number, state: item.issueState }); toast(number ? "✓ Linked issue #" + number + " — live in ~1 min" : "✓ Unlinked — live in ~1 min"); })
+      .then(function () { editWritten(edit, { issue: number, state: setState }); toast(number ? "✓ Linked issue #" + number + " — live in ~1 min" : "✓ Unlinked — live in ~1 min"); })
       .catch(function (err) {
         var was = editFailed(edit);
         if (was) { item.issue = was.value.issue; item.issueState = was.value.state; item.updated = was.updated; }
         noteWriteError(item, err);
-        renderBoard(); reopenIfOpen(item);
+        rederive(item); renderBoard(); reopenIfOpen(item);
         toast("✗ " + err.message, true);
       });
   }
@@ -11141,7 +11195,7 @@
       if (!r.ok) throw new Error("couldn’t create the issue (" + r.status + ")");
       return r.json();
     }).then(function (data) {
-      if (data && data.number) { item.issueState = data.state || "open"; changeIssue(item, data.number); }
+      if (data && data.number) changeIssue(item, data.number, data.state || "open");
     }).catch(function (err) { toast("✗ " + (err && err.message || "issue failed"), true); });
   }
 
@@ -11170,15 +11224,61 @@
     if (!window.confirm("Delete “" + item.title + "”?\n\nThis removes " + item.sourcePath + " from " + item.repoName +
       ". Git history keeps it, but it leaves the board. For “won’t do, keep the record”, set status to Cancelled instead.")) return;
     toast("Deleting…");
-    commitDelete(item)
+    // In line with the puck's writes: an edit queued before the delete lands on the file it
+    // was made on, and one queued after it is refused rather than redirected.
+    // The file the user confirmed, held: a second confirmation queued behind the first
+    // would otherwise run after it had moved the puck to the surviving file, and delete
+    // that one too. The delete runs only while that is still the puck's file.
+    var path = item.sourcePath;
+    if (deleting[item.id] === path) return;
+    deleting[item.id] = path;
+    var del = (writeChains[item.id] || Promise.resolve()).catch(function () {}).then(function () {
+      if (item.sourcePath !== path || awaitingFile[item.id]) throw new Error(path + " is already deleted");
+      return commitDelete(item);
+    });
+    del.then(function () { delete deleting[item.id]; }, function () { delete deleting[item.id]; });
+    writeChains[item.id] = del;
+    del
       .then(function () {
         // Ur parenten först, sen ur listan: annars stod föräldern kvar med ett barn
         // som inte finns, fel `progress` och en `rollup-open`-varning om delar som
         // inte längre är öppna — ända till nästa skörd.
+        // One of two files that spelled the same slug: the other takes over at the next
+        // harvest, so the puck stays — with the file that is left — and nothing that
+        // pointed at it is orphaned.
+        if ((item.shadowed || []).length) {
+          // The URL moves with the path, on the same branch: `branchOf` reads the branch
+          // off a URL that ends in the path, and the old one names the deleted file.
+          var oldTail = "/" + item.sourcePath, url = item.sourceUrl || "";
+          if (url.slice(-oldTail.length) === oldTail) item.sourceUrl = url.slice(0, -oldTail.length) + "/" + item.shadowed[0];
+          item.sourcePath = item.shadowed[0];
+          item.shadowed = item.shadowed.slice(1);
+          if (!item.shadowed.length) item.signals = (item.signals || []).filter(function (g) { return g.type !== "slug-duplicate"; });
+          closeModal();
+          // What the board shows is still the deleted file, and the surviving one may say
+          // something else. Reading it here would mean a second copy of the harvester's
+          // reading of a file — case, quoting, handles, loops — and each copy found so far
+          // disagreed with it somewhere. So the puck stays, unlinked from nothing, and is
+          // read-only until the harvest reads the file that is left.
+          awaitingFile[item.id] = 1;
+          afterEdit(item);
+          toast("✓ Deleted — " + item.sourcePath + " takes over at the next sync; read-only until then");
+          return;
+        }
         var parent = item.parentRef;
         relink(item, null, null);
+        // Its children still name it in their own files, so what the harvester will say
+        // is that their parent is missing — and until then they must not point at a puck
+        // that is gone. Pucks that depended on it turn into a missing reference the same
+        // way, which recomputeDeps (in afterEdit) derives from their `depends:`.
+        childItems(item).forEach(function (kid) {
+          kid.parentRef = null;
+          if (!(kid.signals || []).some(function (g) { return g.type === "parent-missing"; })) {
+            kid.signals = (kid.signals || []).concat([{ type: "parent-missing" }]);
+          }
+        });
         var i = DATA.items.indexOf(item);
-        if (i >= 0) DATA.items.splice(i, 1);
+        if (i >= 0) { DATA.items.splice(i, 1); DATA.total -= 1; }
         if (parent) { recountParent(parent); syncRollupSignals(itemById(parent)); }
         closeModal();
         afterEdit(parent);
