@@ -32,9 +32,11 @@ parentRef, children[], progress, signals[], sourceUrl, … }`.
 
 - `signals[]` — drift flags (`stale` / `issue-closed` / `issue-open` /
   `target-passed` / `parent-missing` / `parent-cycle` / `depends-missing` /
-  `dependency-cycle` / `rollup-open` / `rollup-done`): the declared status
-  disagrees with reality. The last two compare a parent's own status against its
+  `dependency-cycle` / `slug-duplicate` / `rollup-open` / `rollup-done`): the declared
+  status disagrees with reality. The last two compare a parent's own status against its
   parts — done with something still open, or every part settled and the parent not.
+  `slug-duplicate` means `foo.md` and `foo/README.md` both exist: the flat file is read,
+  the folder is ignored (`shadowed[]`), and one of them should go.
 - `blockedBy[]` — everything from `depends` that isn't settled yet, as ids;
   a reference that resolves to nothing stays **as written**, because an unknown
   blocker is not a finished one. **Empty = unblocked**, and a settled puck's is

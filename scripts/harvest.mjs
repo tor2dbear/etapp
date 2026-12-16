@@ -91,6 +91,7 @@ function computeSignals(item, nowMs, cycles, depCycles) {
   // puck as ready when its author thinks it's blocked. Same split as the etapp
   // links — a typo and a loop are two different fixes.
   if ((item.missingDepends || []).length) out.push({ type: "depends-missing" });
+  if ((item.shadowed || []).length) out.push({ type: "slug-duplicate" });
   if (depCycles.has(item)) out.push({ type: "dependency-cycle" });
   if (item.issueState === "closed" && !TERMINAL.has(item.status)) out.push({ type: "issue-closed" });
   if (item.issueState === "open" && item.status === "done") out.push({ type: "issue-open" });
@@ -416,14 +417,27 @@ async function main() {
   // A repo that has legitimately emptied its roadmap trips this too, which is the
   // right way round: that is a person's decision to confirm, not a silent one to
   // discover later.
-  const prev = await readJsonIfExists(path.join(ROOT, "data", "roadmap.json"));
+  // Only this check reads the live payload. The `generatedAt` comparison below keeps
+  // reading the file: pointed at the live board, an unchanged harvest would keep the old
+  // timestamp, and the board's "data from" would stop moving — a visible change of
+  // meaning nobody asked for here.
+  const served = await previousPayload();
   for (const s of sources) {
-    if (s.count > 0 || s.error) continue;
-    const before = prev && (prev.sources || []).find((p) => p.repo === s.repo);
-    if (before && before.count > 0) {
-      s.error = `returned no pucks, but had ${before.count} in the previous payload — ` +
-        "unreachable, or its roadmap was emptied on purpose";
-      console.error(`  ⚠ ${s.repo}: ${s.error}`);
+    if (s.count > 0) continue;
+    const before = served && (served.sources || []).find((p) => p.repo === s.repo);
+    // `lastSeen` carries the count across deploys. Against the live payload the flag
+    // would otherwise last one hour: the run that raises it still deploys the board
+    // without the source, so the next run sees a count of 0 and has nothing to compare.
+    const had = before ? Number(before.count) || Number(before.lastSeen) || 0 : 0;
+    // A source that threw keeps its own error, but carries the count too: dropped on
+    // that run, a later clean zero (a 500, then a 404) would have nothing to compare with.
+    if (had > 0) {
+      s.lastSeen = had;
+      if (!s.error) {
+        s.error = `returned no pucks, but had ${had} before — ` +
+          "unreachable, or its roadmap was emptied on purpose";
+        console.error(`  ⚠ ${s.repo}: ${s.error}`);
+      }
     }
   }
 
@@ -476,6 +490,7 @@ async function main() {
   // disk (everything except the timestamp), keep the previous generatedAt so the
   // output is byte-for-byte unchanged. Otherwise the hourly sync would commit a
   // new timestamp every run and spam history with no-op changes.
+  const prev = await readJsonIfExists(path.join(ROOT, "data", "roadmap.json"));
   if (prev && sameContent(prev, payload)) {
     payload.generatedAt = prev.generatedAt;
   }
@@ -497,6 +512,29 @@ async function main() {
   console.error(
     `\n✓ ${items.length} items from ${sources.length} repos → data/roadmap.json, data/roadmap.js, ROADMAP.md`,
   );
+}
+
+// The payload the board is serving now, when an instance says where that is
+// (`ROADMAP_PREVIOUS_URL`). This instance never commits `data/`, so the file on disk is a
+// snapshot from August: sources added since were not covered by the quiet-source check.
+// Anything wrong with the
+// fetch — network, status, a body that is not a payload — falls back to the file, with
+// a warning: a guard that cannot see the live board is no reason to stop the harvest.
+async function previousPayload() {
+  const url = (process.env.ROADMAP_PREVIOUS_URL || "").trim();
+  if (url) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(15000), headers: { "Cache-Control": "no-cache" } });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const p = await r.json();
+      if (!p || !Array.isArray(p.sources) || !Array.isArray(p.items)) throw new Error("not a roadmap payload");
+      console.error(`  · previous payload: ${url} (${p.generatedAt || "no timestamp"})`);
+      return p;
+    } catch (e) {
+      console.error(`  ⚠ previous payload: could not read ${url} (${e.message}) — using data/roadmap.json`);
+    }
+  }
+  return readJsonIfExists(path.join(ROOT, "data", "roadmap.json"));
 }
 
 async function readJsonIfExists(file) {
@@ -548,6 +586,7 @@ function renderDigest(payload) {
     : s.type === "parent-cycle" ? `parent "${it.parent}" closes a loop`
     : s.type === "depends-missing" ? `depends on ${it.missingDepends.map((d) => `"${d}"`).join(", ")}, which doesn't exist`
     : s.type === "dependency-cycle" ? "in a dependency loop"
+    : s.type === "slug-duplicate" ? `slug also claimed by ${it.shadowed.join(", ")}, which is ignored`
     : s.type === "rollup-open" ? `${it.progress.total - it.progress.done} of ${it.progress.total} parts still open`
     : s.type === "rollup-done" ? "every part is done"
     : s.type;

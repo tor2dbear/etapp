@@ -155,7 +155,23 @@ async function pucksAdapter(repo, branch, source) {
       native: true,
     });
   }
-  return items;
+  // `foo.md` and `foo/README.md` are both legal spellings of the slug `foo`, and with
+  // both present the reader answered with whichever the directory listing returned
+  // first — and the board, after an edit, with whichever sorted first. A puck depending
+  // on `foo` could read as ready on one render and blocked on the next. One rule now,
+  // the same on every listing: the flat file is the puck, the folder is set aside, and
+  // the puck says so (`slug-duplicate`), because two files claiming one slug is an
+  // authoring mistake a person has to resolve.
+  const bySlug = new Map();
+  for (const it of items) {
+    const was = bySlug.get(it.slug);
+    if (!was) { bySlug.set(it.slug, it); continue; }
+    const flat = /\/README\.md$/.test(was.sourcePath) ? it : was;
+    const other = flat === was ? it : was;
+    flat.shadowed = (flat.shadowed || []).concat(other.sourcePath, other.shadowed || []);
+    bySlug.set(it.slug, flat);
+  }
+  return [...bySlug.values()];
 }
 
 // Pull the bullet lines out of one "## <section>" block of a markdown file.

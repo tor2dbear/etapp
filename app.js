@@ -338,6 +338,9 @@
         return "Depends on " + (item.missingDepends || []).join(", ") + ", which doesn’t exist — typo, or the puck was renamed?";
       }
       if (s.type === "dependency-cycle") return "In a dependency loop — these pucks wait for each other, so none of them is ready.";
+      if (s.type === "slug-duplicate") {
+        return "Another file claims this slug too (" + (item.shadowed || []).join(", ") + ") and is ignored — rename or remove one.";
+      }
       if (s.type === "parent-missing") return 'Parent "' + item.parent + '" doesn’t exist — typo, or the puck was renamed?';
       if (s.type === "parent-cycle") return 'Parent "' + item.parent + '" closes a loop — the link is ignored.';
       if (s.type === "rollup-open") {
