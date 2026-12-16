@@ -3241,3 +3241,7 @@ body.viewing-puck .detail-crumb { display: none; }
 }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .demo-ribbon { color: #140d08; } }
 .demo-ribbon b, .demo-ribbon strong { font-weight: var(--fw-semibold); }
+
+/* A note beside Save when the editor holds text from a save that did not land. It sits in
+   the actions row so it is read at the moment it matters, and takes the row's free space. */
+.body-edit-note { flex: 1 1 auto; min-width: 0; align-self: center; font-size: var(--fs-sm); color: var(--ink-3); }
