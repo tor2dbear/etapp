@@ -9878,7 +9878,31 @@
   function b64encode(s) { return btoa(unescape(encodeURIComponent(s))); }
   function b64decode(b) { return decodeURIComponent(escape(atob(String(b).replace(/\s/g, "")))); }
   function today() { return new Date().toISOString().slice(0, 10); }
-  function branchOf(item) { var m = /\/blob\/([^/]+)\//.exec(item.sourceUrl || ""); return m ? m[1] : "main"; }
+  // The branch a puck lives on, read off its own `sourceUrl`, whose path is
+  // `…/blob/<branch>/<sourcePath>`: the branch is everything between, slashes included. It
+  // took the first segment after `blob/`, so `release/v2` became `release` — a 404 at best,
+  // a write to the wrong branch if one of that name existed. The item's own URL comes first
+  // because one repo can be listed twice, on two branches; the source's branch is the
+  // fallback for an item whose URL does not end in its path.
+  function branchOf(item) {
+    var url = item.sourceUrl || "", tail = "/" + item.sourcePath, at = url.indexOf("/blob/");
+    if (at !== -1 && item.sourcePath && url.slice(-tail.length) === tail) {
+      var b = url.slice(at + "/blob/".length, url.length - tail.length);
+      if (b) return safeDecode(b);
+    }
+    var src = sourceOf(item.repo);
+    return (src && src.branch) || "main";
+  }
+  // The source a new puck of this repo goes to: its first `pucks` source. A repo can be
+  // listed more than once, and only a pucks source has a directory to create in.
+  function sourceOf(repo) {
+    var list = (DATA && DATA.sources) || [], any = null;
+    for (var i = 0; i < list.length; i++) if (list[i].repo === repo) {
+      if (list[i].adapter === "pucks") return list[i];
+      any = any || list[i];
+    }
+    return any;
+  }
 
   // Which source repos the current token can WRITE to. Editing writes to the
   // *source* repo (e.g. a PIA puck commits to PIA), so a token scoped to only one
@@ -9907,7 +9931,7 @@
   // Existing children from such a repo are still pickable; only *making* one is not.
   function canCreateIn(repo) {
     if (!ghToken() || !canWriteRepo(repo)) return false;
-    var src = DATA.sources.filter(function (s) { return s.repo === repo; })[0];
+    var src = sourceOf(repo); // a pucks source if the repo has one, among several
     if (src) return src.adapter === "pucks";
     return DATA.items.some(function (it) { return it.repo === repo && it.native; });
   }
@@ -11399,10 +11423,24 @@
 
   // Where a repo keeps its pucks + which branch — derived from an existing item
   // of that repo (falls back to the convention default).
+  // Where a new puck in `repo` goes: the source's configured directory and branch, from
+  // the payload. A payload from before they were carried falls back to a puck of the repo
+  // — a flat one: a folder puck's directory is its own `roadmap/<slug>/`, and a file
+  // created there is one the harvester never reads.
   function sourceMeta(repo) {
-    var it = DATA.items.filter(function (x) { return x.repo === repo; })[0];
+    var src = sourceOf(repo);
+    if (src && src.adapter === "pucks" && src.path) return { dir: src.path.replace(/\/+$/, ""), branch: src.branch || "main" };
+    var items = DATA.items.filter(function (x) { return x.repo === repo; });
+    var flat = items.filter(function (x) { return !/\/README\.md$/i.test(x.sourcePath); })[0];
+    var any = flat || items[0];
     var dir = "roadmap", branch = "main";
-    if (it) { var p = it.sourcePath.split("/"); p.pop(); dir = p.join("/") || "roadmap"; branch = branchOf(it); }
+    if (any) {
+      var p = any.sourcePath.split("/");
+      p.pop();
+      if (!flat) p.pop(); // a folder puck: up past its own directory
+      dir = p.join("/") || "roadmap";
+      branch = branchOf(any);
+    }
     return { dir: dir, branch: branch };
   }
 
@@ -11416,7 +11454,17 @@
       body: JSON.stringify({ message: message, content: b64encode(content), branch: branch }),
     }).then(function (r) {
       if (r.ok) return;
-      if (r.status === 422) throw new Error("already exists");
+      // GitHub answers 422 for a file that is already there ("sha wasn't supplied") and
+      // for other things too — a protected branch, an invalid path. Only the first is
+      // "already exists"; the rest say what GitHub said.
+      if (r.status === 422) {
+        return r.json().catch(function () { return dict(); }).then(function (b) {
+          var msg = String((b && b.message) || "");
+          var e = new Error(/sha/i.test(msg) ? "already exists" : "create refused by GitHub: " + (msg || "422"));
+          e.status = 422; e.phase = "write";
+          throw e;
+        });
+      }
       var e = new Error(r.status === 403 || r.status === 404
         ? "No write access to that repo — your token needs Contents: write"
         : "create failed (" + r.status + ")");
@@ -11449,7 +11497,9 @@
     var item = table({
       id: id, repo: repo, repoName: src.name || short, repoColor: src.color || "#888888",
       issueState: null, slug: slug, title: title, status: status, tags: tags, updated: today(),
-      created: today(), issue: null, order: 0, depends: [], owner: null, agent: agent || null, body: body,
+      // `order: null`, as the harvester reads a file without one. A phantom 0 put the new
+      // card first among the ranked and gave the drag arithmetic a rank no file had.
+      created: today(), issue: null, order: null, depends: [], owner: null, agent: agent || null, body: body,
       parent: null, parentRef: null, children: [], progress: null, blocks: [], missingDepends: [],
       sourcePath: path, sourceUrl: "https://github.com/" + repo + "/blob/" + meta.branch + "/" + path,
       adapter: "pucks", native: true, blockedBy: [], signals: [],

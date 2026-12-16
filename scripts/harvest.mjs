@@ -367,6 +367,13 @@ async function main() {
       color: source.color || "#888888",
       url: `https://github.com/${source.repo}`,
       adapter: source.adapter,
+      // Where this source's pucks live and on which branch — what the board needs to
+      // *create* one. It used to guess both from the repo's first puck: a folder puck
+      // as the first gave `roadmap/<that-slug>/` as the directory, and the new file
+      // landed where the harvester never looks. Only a pucks source has a directory:
+      // for checklist and prose, `path` is the one file read.
+      path: source.adapter === "pucks" ? source.path || "roadmap" : null,
+      branch,
       backend: repo.backend,
       count: harvested.length,
       native: harvested.every((h) => h.native) && harvested.length > 0,
