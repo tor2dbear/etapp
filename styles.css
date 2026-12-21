@@ -324,9 +324,18 @@ body {
    `.token` sits on `--panel` inside a `--panel-2` box — so this is that move, made
    general instead of local. `--chip-bg` inherits, so a badge anywhere inside a lit
    row picks it up without knowing it is in one. */
-.row:hover, .row[aria-selected="true"], .row.on {
+.row[aria-selected="true"], .row.on {
   background: color-mix(in srgb, var(--panel-2) 60%, transparent);
   --chip-bg: var(--panel);
+}
+/* Behind `(hover: hover)`, as every painted hover is (CLAUDE.md): on an iPad-sized touch
+   screen the pickers are popovers, and a tapped row in the labels multi-select kept the
+   wash with nothing to take it away. */
+@media (hover: hover) {
+  .row:hover {
+    background: color-mix(in srgb, var(--panel-2) 60%, transparent);
+    --chip-bg: var(--panel);
+  }
 }
 .row.danger { color: var(--danger); }
 .suggest-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
@@ -945,10 +954,11 @@ body {
   border: 1px solid transparent; border-radius: var(--r-md);
   padding: 3px 7px; margin: -3px -7px; cursor: pointer;
 }
-/* `.pick-chip.editable:hover` is the rail's, and it is unguarded — which was right while
-   the chip only ever stood in a surface. In a row it paints a background and then stays
-   under your finger: a tap leaves a dark box drawn around the cell you just pressed and
-   nothing takes it away. Neutralised here, restored where a pointer exists. */
+/* `.pick-chip.editable:hover` was unguarded once, which was right while the chip only
+   stood in a surface. In a row it painted a background and then stayed under your finger:
+   a tap left a dark box drawn around the cell you just pressed and nothing took it away.
+   It is behind `(hover: hover)` now; this neutraliser stays for a pointer device's
+   specificity order, and the rule below restores it where a pointer exists. */
 .prop-empty .pick-chip.editable:hover { background: none; border-color: transparent; }
 @media (hover: hover) {
   .prop-empty .pick-chip.editable:hover,
@@ -2482,7 +2492,7 @@ body.preload * { transition: none !important; }
   background: none; border: 0; padding: 6px 4px; border-radius: var(--r-sm);
   font: inherit; font-size: var(--fs-md); color: var(--ink); cursor: pointer; text-align: left;
 }
-.fp-row:hover, .fp-back:hover { background: var(--line); }
+@media (hover: hover) { .fp-row:hover, .fp-back:hover { background: var(--line); } }
 .fp-chev { width: 1.15em; height: 1.15em; color: var(--ink-3); }
 .fp-row .fp-chev { margin-left: auto; }
 /* When the row carries its current value, that span takes the free space and the
@@ -2626,7 +2636,7 @@ body.preload * { transition: none !important; }
   background: none; border: 1px solid transparent; border-radius: var(--r-md);
   padding: 3px 7px; margin: -3px -7px; color: var(--ink); cursor: pointer; text-align: left;
 }
-.pick-chip.editable:hover { background: var(--panel-2); border-color: var(--line); }
+@media (hover: hover) { .pick-chip.editable:hover { background: var(--panel-2); border-color: var(--line); } }
 .pick-chip.static { cursor: default; padding: 0; margin: 0; }
 /* Bare-text values need the box at rest — see propPicker's `boxed`. */
 .pick-chip.boxed { border-color: var(--line); background: var(--panel-2); margin: 0; }
@@ -2647,9 +2657,13 @@ body.preload * { transition: none !important; }
   border: 1px solid transparent; border-radius: var(--r-md); padding: 3px 9px; margin: -3px -9px;
   background: none; font: inherit; font-size: var(--fs-md); color: var(--ink-3); cursor: pointer;
 }
-.prop .linklike:hover, .prop .linklike:focus-visible,
-.pick-chip.editable:hover, .pick-chip.editable:focus-visible {
+.prop .linklike:focus-visible, .pick-chip.editable:focus-visible {
   border-color: var(--line); background: var(--panel-2); color: var(--ink); text-decoration: none;
+}
+@media (hover: hover) {
+  .prop .linklike:hover, .pick-chip.editable:hover {
+    border-color: var(--line); background: var(--panel-2); color: var(--ink); text-decoration: none;
+  }
 }
 /* A finger has no hover, so the press is the feedback there. */
 .prop .linklike:active, .pick-chip.editable:active {

@@ -2760,6 +2760,14 @@
     colWheelArmed = true;
     board.addEventListener("wheel", function (e) {
       if (e.ctrlKey || !e.deltaY) return;              // zoom, or nothing to forward
+      // Shift+wheel is a *sideways* gesture: on Windows and Linux it arrives as `deltaY`
+      // with `shiftKey`, and the browser itself scrolls `#port` across. Forwarding it too
+      // moved the column down in the same gesture — two axes from one, the thing this
+      // forwarder exists to prevent. (macOS hands it over as `deltaX` already.)
+      if (e.shiftKey && !e.deltaX) return;
+      // A popover is a layer above the page, wherever it is mounted: the column ⋯ menu
+      // sits in the head, and a wheel over it scrolled the column under the open menu.
+      if (e.target.closest && e.target.closest(".pop")) return;
       var col = e.target.closest && e.target.closest(".column");
       if (!col) return;
       var cards = col.querySelector(":scope > .cards");
@@ -2808,6 +2816,15 @@
       // `.work` and the port would revive the bug rather than introduce it.
       var to = scrollPort() || port;
       if (to.contains(e.target) || scrollLocks || e.ctrlKey) return;
+      // Over an open popover — Display, Filter, a view's menu — the wheel belongs to the
+      // popover, which is a layer above the chrome it is mounted in, not part of it.
+      // Forwarded, three notches over the Display menu scrolled the list 300px behind it.
+      if (e.target.closest && e.target.closest(".pop")) return;
+      // Shift+wheel without `deltaX` (Windows, Linux) means sideways, as it does over the
+      // board itself. Read as vertical, the topbar sent it down the list, and in kanban —
+      // where the port only goes sideways — it moved nothing at all.
+      var dy = e.deltaY, dx = e.deltaX;
+      if (e.shiftKey && !dx) { dx = dy; dy = 0; }
       // In kanban the destination now scrolls sideways only, and a wheel over the chrome
       // has no vertical answer at all — not because the forwarding broke but because the
       // thing it forwarded to stopped existing. The board has no board-level vertical
@@ -2828,15 +2845,15 @@
       // A scroll *container*, not merely a box whose content rounds a few pixels past it:
       // the view-switch button measures 24 against 21 from line-height alone, and asking
       // about overflow only would have let it swallow every wheel over the topbar.
-      var takeY = e.deltaY !== 0, takeX = e.deltaX !== 0;
+      var takeY = dy !== 0, takeX = dx !== 0;
       for (var n = e.target; n && n !== col && (takeY || takeX); n = n.parentElement) {
         var cs = getComputedStyle(n);
         if (takeY && (cs.overflowY === "auto" || cs.overflowY === "scroll") &&
           n.scrollHeight > n.clientHeight + 1 &&
-          (e.deltaY < 0 ? n.scrollTop > 0 : n.scrollTop < n.scrollHeight - n.clientHeight - 1)) takeY = false;
+          (dy < 0 ? n.scrollTop > 0 : n.scrollTop < n.scrollHeight - n.clientHeight - 1)) takeY = false;
         if (takeX && (cs.overflowX === "auto" || cs.overflowX === "scroll") &&
           n.scrollWidth > n.clientWidth + 1 &&
-          (e.deltaX < 0 ? n.scrollLeft > 0 : n.scrollLeft < n.scrollWidth - n.clientWidth - 1)) takeX = false;
+          (dx < 0 ? n.scrollLeft > 0 : n.scrollLeft < n.scrollWidth - n.clientWidth - 1)) takeX = false;
       }
       if (!takeY && !takeX) return;
       // `to` is resolved at the top of the handler rather than captured when this was
@@ -2848,8 +2865,8 @@
       // Lines and pages are real delta modes — Firefox sends lines for a mouse wheel —
       // and forwarding them as pixels would move the board by three.
       var k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? to.clientHeight : 1;
-      if (takeY) to.scrollTop += e.deltaY * k;
-      if (takeX) to.scrollLeft += e.deltaX * k;
+      if (takeY) to.scrollTop += dy * k;
+      if (takeX) to.scrollLeft += dx * k;
     }, { passive: true });
   }
 
@@ -3124,6 +3141,21 @@
       if (at < 0) return;
       layers.splice(at, 1);
       applyInert();
+      // Whatever is on top now is modal, and focus has to be in it. Closing the palette or
+      // help over an open sheet dropped focus on <body> with `#app` still inert — a screen
+      // reader lost its place, and only the next Tab was rescued by the trap. Two turns
+      // late and only from <body>, so a layer's own hand-back (a surface returning focus to
+      // its trigger, one turn after it closes) always gets there first.
+      if (!layers.length) return;
+      setTimeout(function () { setTimeout(function () {
+        if (!layers.length) return;
+        var a = document.activeElement;
+        if (a && a !== document.body) return;
+        var top = layers[layers.length - 1].nodes.filter(Boolean);
+        var f = [];
+        top.forEach(function (n) { f = f.concat(focusables(n)); });
+        if (f[0]) { try { f[0].focus({ preventScroll: true }); } catch (e) { f[0].focus(); } }
+      }, 0); }, 0);
     };
   }
   // `inert` is what actually removes a layer from the tab order — but where it is
@@ -3528,6 +3560,12 @@
     // — and a rect that already carries the previous correction makes them accumulate.
     root.style.transform = "";
     root.style.maxHeight = "";
+    var list = root.querySelector(".pick-list");
+    // Its place, kept across the refit: measuring it uncapped clamps `scrollTop` to the
+    // taller box's range, and the re-cap does not hand it back — toggling a label near the
+    // end of a capped list threw the row you had just tapped out of view.
+    var listAt = list ? list.scrollTop : 0;
+    if (list) list.style.maxHeight = "";
     root.classList.remove("pop-flip");
     var r = root.getBoundingClientRect();
     // The box that actually cuts, which is not the window: a rail popover lives inside
@@ -3568,11 +3606,27 @@
     // number in it was written first and removed, since it changed real placements to
     // guard an unreachable one.
     if (room > 0 && r.height > room) {
+      // A search picker already scrolls its list. Capping the shell as well gave it a
+      // second scroller around the first, and scrolling that one took the search field and
+      // the chosen tokens out of view — measured, labels at 1400×500: shell 286/199 and
+      // list 851/230, both scrolling. So the list gives up the excess, and the field stays
+      // put. The shell takes the cap only when the list cannot give enough and keep a row:
+      // below about one row's height (32px) a list shows nothing to pick, and a scrolling
+      // shell is the lesser evil. At 1400×500 the labels list keeps 41px, a row and a peek.
+      var giveUp = r.height - room;
+      var lh = list ? list.getBoundingClientRect().height : 0;
+      if (list && lh - giveUp >= 32) {
+        list.style.maxHeight = Math.round(lh - giveUp) + "px";
+        root.style.overflowY = "";
+        list.scrollTop = listAt;
+        return;
+      }
       root.style.maxHeight = Math.round(room) + "px";
       root.style.overflowY = "auto";
     } else {
       root.style.overflowY = "";
     }
+    if (list) list.scrollTop = listAt;
   }
 
   //   opts: { title, anchorWrap, cls, help, onClose, build(body, api) }
@@ -3638,6 +3692,28 @@
     var root = el("div", (phone ? "sheet" : "pop") + (opts.cls ? " " + opts.cls : ""));
     var body = el("div", "surface-body");
     var closed = false;
+    // Whether this surface was opened *over* a panel — the Repo picker inside New puck.
+    // A panel opened later closes every surface first (`closeSurfaces`), so a panel that
+    // was already up when this one opened is beneath it, and Escape here is ours.
+    var overPanel = anyModalOpen();
+    // A popover is a layer above the page, and a wheel over it is its own. Where nothing in
+    // it can take the wheel, the browser chains the gesture to a scroller below — and
+    // Chromium 161 does that by itself, before any listener runs: three notches over the
+    // Display menu scrolled the list 300px behind it, which the chrome forwarder's own
+    // `.pop` check could not stop. So the popover refuses a wheel it cannot use. A part
+    // of it that can scroll that way (a capped list, a capped shell) keeps the gesture.
+    if (!phone) root.addEventListener("wheel", function (e) {
+      if (e.ctrlKey) return; // zoom is the page's, not ours
+      for (var n = e.target; n && n.nodeType === 1; n = n.parentElement) {
+        var cs = getComputedStyle(n);
+        if (e.deltaY && /auto|scroll/.test(cs.overflowY) && n.scrollHeight > n.clientHeight + 1 &&
+          (e.deltaY < 0 ? n.scrollTop > 0 : n.scrollTop < n.scrollHeight - n.clientHeight - 1)) return;
+        if (e.deltaX && /auto|scroll/.test(cs.overflowX) && n.scrollWidth > n.clientWidth + 1 &&
+          (e.deltaX < 0 ? n.scrollLeft > 0 : n.scrollLeft < n.scrollWidth - n.clientWidth - 1)) return;
+        if (n === root) break;
+      }
+      e.preventDefault();
+    }, { passive: false });
 
     function close() {
       if (closed) return;
@@ -3692,14 +3768,19 @@
       if (opts.onClose) opts.onClose();
     }
     function onKey(e) {
-      if (e.key !== "Escape") return; // Tab is the layer stack's job, for every layer
+      if (closed || e.key !== "Escape") return; // Tab is the layer stack's job, for every layer
       // Anything stacked above a surface owns the keyboard: the help overlay, the
       // palette, and the New/Settings/token panels. Otherwise Escape dismisses a
       // surface nobody can see and leaves the visible layer standing. Asking "is
       // something above me?" rather than naming each one is what keeps a future
       // panel from re-opening this hole.
       // Unwind order: help → palette → panel → surface → puck.
-      if (cmdkVisible() || helpOpen() || anyModalOpen()) return;
+      // …except a surface opened from inside a panel, which is above it. Asking only
+      // "is a panel open?" made the panel and its own Repo picker each defer to the other,
+      // and Escape fell through both to the puck behind them: the puck closed, `modal-open`
+      // went with it while the panel stood, and a bare `c` then replaced the half-written
+      // panel with an empty one.
+      if (cmdkVisible() || helpOpen() || (anyModalOpen() && !overPanel)) return;
       e.stopPropagation(); // this layer only — the modal beneath stays open
       close();
     }
@@ -3873,6 +3954,10 @@
       try { root.focus({ preventScroll: true }); } catch (e) { root.focus(); }
     }
     setTimeout(function () {
+      // Closed in the same task it opened (a double click on its trigger): `close()` has
+      // already removed listeners that were never added, and adding them now would leave
+      // a capture-phase Escape handler that swallows every Escape for the session.
+      if (closed) return;
       document.addEventListener("click", onDocClick, true);
       document.addEventListener("pointerdown", onDocDown, true);
       document.addEventListener("keydown", onKey, true);
@@ -4993,6 +5078,13 @@
     detailContent.scrollTop = 0;
     if (workEl) workEl.scrollTop = 0; // the port, not the page: see lockScroll
     selectedId = item.id;
+    // Whether the puck page is a tab stop depends on whether it has range, and that is a
+    // question about *this* puck. It was answered only on the way in from the board — by
+    // the ResizeObserver, when `#board` hid — so puck to puck kept the last puck's answer:
+    // measured, a long puck after a short one had no stop with 2199px to scroll, and a
+    // short one after a long one a stop with none. `null`: the board's columns are hidden
+    // here and are not measured; `closeDetail` marks them on the way back.
+    markStops(null);
   }
   function highlightSelected() {
     var nodes = document.querySelectorAll("#board .card, #board .list-row");
@@ -6910,7 +7002,6 @@
     // port move with it — here rather than only in `openDetail`/`closeDetail`, because
     // the layout switches without a puck ever being opened.
     markPort();
-    relockScroll();
     // On the board rather than on each row: one write for the whole list, and the rows
     // inherit it. Written on every render because the set can change without the rows
     // changing at all — ticking a property off is a redraw of the same pucks.
@@ -6921,11 +7012,26 @@
 
     if (layout === "list") {
       renderList(groups);
+      // The scroll lock follows the port, and it reads the port's offset to carry it over,
+      // so it runs after the fill and not in the gap above, where nothing may be measured.
+      // Before `fitTagCells`, which measures widths a locked port's lost scrollbar changes.
+      relockScroll();
       // After the fill, never inside it — see the function's own note. It writes nothing
       // that changes a row's width (the track is fixed), so it cannot shift the layout it
       // has just measured.
       fitTagCells(board);
-    } else renderColumns(groups);
+    } else {
+      renderColumns(groups);
+      relockScroll(); // after the fill, as above
+    }
+    // A popover lives inside its anchor, and a redraw replaces the anchors. One opened
+    // from a list row — a rollback redrawing the board while it was up — was taken out of
+    // the page but stayed in `openSurfaces`, where it ate the next Escape and held back
+    // every deferred refresh. Closed here, so the register says what is on screen.
+    // No test fells this one: every way off the board (opening a puck, a view) already
+    // closes all surfaces, and on the board an eaten Escape has nothing else to do — so
+    // the ghost is internal state only, which no test can see without a hook into it.
+    openSurfaces.slice().forEach(function (sf) { if (!document.contains(sf.el)) sf.close(); });
 
     var shown = visible.length;
     updateViewHeader(shown);
@@ -8397,7 +8503,18 @@
     if (!row) return false;
     var btn = row.querySelector(".prop-v .pick-chip.editable, .prop-v .linklike");
     if (!btn) return false;
+    // Focus first, so the surface remembers *this* control as where to hand focus back,
+    // rather than <body>. And then into the menu: a keyboard opened it, and a closed-set
+    // picker (status, priority, agent) focuses nothing of its own — measured, `s` left
+    // focus on <body> with the popover open, 28 Tabs from its first option.
+    try { btn.focus({ preventScroll: true }); } catch (e) { btn.focus(); }
     btn.click();
+    var top = openSurfaces.length ? openSurfaces[openSurfaces.length - 1] : null;
+    var rootEl = top && top.el;
+    if (rootEl && !rootEl.contains(document.activeElement)) {
+      var item = rootEl.querySelector(".pick-mi.on") || rootEl.querySelector(".pick-mi, input, button");
+      if (item) { try { item.focus({ preventScroll: true }); } catch (e) { item.focus(); } }
+    }
     return true;
   }
 
