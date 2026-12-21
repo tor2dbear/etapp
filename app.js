@@ -1300,9 +1300,30 @@
     }
     return (displayMem = migrateDisplay());
   }
+  // Another tab wrote the store: drop the cache, so the next read (a sidebar count, a
+  // navigation's restore) sees what is there now.
+  window.addEventListener("storage", function (e) {
+    if (e.key === DISPLAY_STORE || e.key === null) displayMem = null;
+  });
+  // Only while writes land: a store that reads but cannot be written (Safari's private
+  // mode, a full quota) still holds whatever it held at load, and reading that back threw
+  // away everything this session had remembered since.
+  var storeWritesFail = false;
+  function rereadStore() {
+    if (storeWritesFail && displayMem) return displayMem;
+    var raw = null;
+    try { raw = localStorage.getItem(DISPLAY_STORE); } catch (e) {}
+    if (raw) {
+      try {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return (displayMem = table(parsed));
+      } catch (e) {}
+    }
+    return displayStore();
+  }
   function writeDisplayStore(store) {
     displayMem = store;
-    try { localStorage.setItem(DISPLAY_STORE, JSON.stringify(store)); } catch (e) {}
+    try { localStorage.setItem(DISPLAY_STORE, JSON.stringify(store)); storeWritesFail = false; } catch (e) { storeWritesFail = true; }
   }
   // The old format was one localStorage key per setting with no notion of a view at all —
   // the shape this closes. It is read once, into `all`: that is the view those settings
@@ -1375,7 +1396,12 @@
     if (state.fromView) return;
     var o = viewParamObject(), mem = dict();
     DISPLAY_KEYS.forEach(function (k) { if (o[k] != null) mem[k] = o[k]; });
-    var store = displayStore();
+    // Read again before writing: the store is shared by every tab, and the cached copy is
+    // this tab's view of it at load. Written back whole, it erased what another tab had
+    // stored since — grouping set in All in one tab was gone after a knob in Ready in the
+    // other. Only this view's entry is ours to change. Only a read that succeeds replaces
+    // the cache: with storage blocked or full, the cache is all the session has.
+    var store = rereadStore();
     if (Object.keys(mem).length) store[state.focus] = mem;
     else delete store[state.focus];
     writeDisplayStore(store);
@@ -1444,12 +1470,42 @@
       });
     }
   }
-  function readUrl() {
+  function urlParams() {
     var s = location.search.replace(/^\?/, ""), got = dict();
     if (s) s.split("&").forEach(function (kv) {
       var i = kv.indexOf("=");
       got[i < 0 ? kv : kv.slice(0, i)] = i < 0 ? "" : safeDecode(kv.slice(i + 1).replace(/\+/g, " "));
     });
+    return got;
+  }
+  // The saved view a link lands in: one the board matches *and* whose every parameter the
+  // link names itself. Asked of the board alone, the view's own memory could complete the
+  // match — set Ready to group by repo yourself, and `?view=ready` landed you in a saved
+  // "Ready by repo": your changes stopped being remembered and Update offered to commit
+  // them to board.config.json for everyone.
+  //
+  // The URL is no help on its own after the first paint, because `writeUrl` writes the
+  // memory's keys into it — one reload later the link "names" them. So a view whose every
+  // display key the memory already holds is not landed in: the memory made that board.
+  // A view with a `q` is, since no memory supplies a query.
+  function landedView(got) {
+    var v = activeSavedView();
+    if (!v) return null;
+    var own = paramsOf(v);
+    for (var k in own) if (got[k] == null) return null;
+    if (own.q == null) {
+      var mem = displayMemory(canonicalView(own.view || "all")), fromMemory = true, any = false;
+      DISPLAY_KEYS.forEach(function (d) {
+        if (own[d] == null) return;
+        any = true;
+        if (mem[d] !== own[d]) fromMemory = false;
+      });
+      if (any && fromMemory) return null;
+    }
+    return v;
+  }
+  function readUrl() {
+    var got = urlParams();
     // Where the three levels are ordered: the view's memory over the board's defaults,
     // and the link over both. The view has to be read first — *which* memory to restore
     // is the one question only the URL can answer — which is why this cannot be the
@@ -1816,9 +1872,10 @@
   //
   // opts: [[value, label, iconName?], …]. onPick gets the value; the control has
   // already moved its own `on` state, so a caller only does its own work.
-  function segmented(opts, current, onPick) {
+  function segmented(opts, current, onPick, label) {
     var seg = el("div", "segmented");
     seg.setAttribute("role", "group");
+    if (label) seg.setAttribute("aria-label", label); // a group is announced by its name
     opts.forEach(function (o) {
       var b = el("button", "segmented-btn" + (current === o[0] ? " on" : ""));
       b.type = "button";
@@ -2429,7 +2486,9 @@
     } else {
       dates.forEach(function (d) { meta.appendChild(d); });
     }
-    c.appendChild(meta);
+    // Not an empty one: with `props=none` it still took its margin, so the title sat 13px
+    // from the top and 21px from the bottom.
+    if (meta.childNodes.length) c.appendChild(meta);
 
     // Row 3: tags (static badges).
     if (propOn("tags") && PROP_BY_KEY.tags.has(item)) {
@@ -3634,6 +3693,15 @@
     // again whenever the content changes — opening a field's value list grows the panel
     // — and a rect that already carries the previous correction makes them accumulate.
     root.style.transform = "";
+    // The shell's place too, for the same reason as the list's below, one box up: ticking a
+    // property or flipping a direction at the bottom of a capped Display popover rebuilt the
+    // level, the uncapped measure clamped the shell to 0, and the row just ticked fell below
+    // the popover's edge. Read from what the reader last scrolled to, since by the time this
+    // runs the rebuild has already emptied the box once. A new level resets it (`surfaceLevel`).
+    if (!root.keptTopWired) {
+      root.keptTopWired = true;
+      root.addEventListener("scroll", function () { root.keptTop = root.scrollTop; });
+    }
     root.style.maxHeight = "";
     var list = root.querySelector(".pick-list");
     // Its place, kept across the refit: measuring it uncapped clamps `scrollTop` to the
@@ -3698,6 +3766,7 @@
       }
       root.style.maxHeight = Math.round(room) + "px";
       root.style.overflowY = "auto";
+      if (root.keptTop) root.scrollTop = root.keptTop;
     } else {
       root.style.overflowY = "";
     }
@@ -3724,7 +3793,23 @@
     // Escape at a level with a way back takes that way, as the Back control does: it closed
     // the whole surface from level two, so the key and the button said different things.
     var host = (body.closest && body.closest(".surface-body")) || body;
+    // Back — the chevron or Escape — lands on the row of the level it leaves, rather than
+    // on the first control of the level above.
+    if (onBack) {
+      var leaving = title, raw = onBack;
+      onBack = function () {
+        raw();
+        var rows = host.querySelectorAll("button");
+        for (var i = 0; i < rows.length; i++) {
+          if ((rows[i].textContent || "").trim().indexOf(leaving) === 0) { rows[i].focus({ preventScroll: true }); break; }
+        }
+      };
+    }
     host.onBackKey = onBack || null;
+    // A new level starts at its top; the shell's kept place (`fitPop`) belongs to the last.
+    // Only a *new* one: a tick redraws its own level through here too, and keeps its place.
+    var shell = host.closest && host.closest(".pop");
+    if (shell && shell.levelTitle !== (title || "")) { shell.keptTop = 0; shell.levelTitle = title || ""; }
     var sheet = body.closest && body.closest(".sheet");
     if (sheet) {
       var head = sheet.querySelector(".sheet-head");
@@ -3771,6 +3856,44 @@
     var root = el("div", (phone ? "sheet" : "pop") + (opts.cls ? " " + opts.cls : ""));
     var body = el("div", "surface-body");
     var closed = false;
+    // Where focus was in this surface, by what the control *is* rather than which node: every
+    // level and every action rebuilds the body in place, which took the focused node with it
+    // and left focus on <body> — inside a layer whose trap then started the next Tab over at
+    // the top. Ticking five properties by keyboard was five walks down the list. After a
+    // rebuild, focus goes back to the control that is the same one (a property's checkbox, a
+    // chain row's direction), and on a new level to its first control.
+    var focusKey = null;
+    function controlKey(n) {
+      var data = [];
+      for (var k in n.dataset) data.push(k + "=" + n.dataset[k]);
+      // The control's name before its text: an icon-only button (Move up, Remove) has no
+      // text, so every one of them matched the first; and a direction toggle's text flips
+      // when pressed ("newest → oldest"), so it never matched itself. Its title does not.
+      var name = n.getAttribute("aria-label") || n.getAttribute("title") ||
+        (n.tagName === "INPUT" ? "" : (n.textContent || "").trim().slice(0, 60));
+      return n.tagName + "|" + n.className + "|" + (n.type || "") + "|" + data.join("&") + "|" + name;
+    }
+    body.addEventListener("focusin", function (e) { focusKey = controlKey(e.target); });
+    if (window.MutationObserver) {
+      var keepFocus = new MutationObserver(function () {
+        var a = document.activeElement;
+        if (closed || (a && a !== document.body && a.isConnected)) return;
+        var all = body.querySelectorAll("button, input, select, textarea, [tabindex]:not([tabindex='-1'])");
+        var hit = null, first = null;
+        var coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+        for (var i = 0; i < all.length; i++) {
+          if (all[i].disabled || all[i].hidden) continue;
+          if (!hit && focusKey && controlKey(all[i]) === focusKey) hit = all[i];
+          // Not a text field on touch: focusing one raises the keyboard over the level.
+          var texty = all[i].tagName === "TEXTAREA" || (all[i].tagName === "INPUT" && /^(text|search|)$/.test(all[i].type));
+          if (!first && !(coarse && texty)) first = all[i];
+        }
+        var to = hit || first;
+        if (to) { try { to.focus({ preventScroll: true }); } catch (e) {} }
+      });
+      keepFocus.observe(body, { childList: true, subtree: true });
+      onDestroy.push(function () { keepFocus.disconnect(); });
+    }
     // Whether this surface was opened *over* a panel — the Repo picker inside New puck.
     // A panel opened later closes every surface first (`closeSurfaces`), so a panel that
     // was already up when this one opened is beneath it, and Escape here is ours.
@@ -3978,7 +4101,9 @@
       // values — so a fit measured only at open is a fit for the smallest thing the
       // surface will ever be. Watching the body is what makes the cap follow it.
       var refit = new MutationObserver(function () { fitPop(root); });
-      refit.observe(body, { childList: true, subtree: true });
+      // `hidden` too: Reset to default appears and disappears by attribute (`refreshDisplayDot`),
+      // and a popover that grew without a refit put it below a short window's edge.
+      refit.observe(body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
       // And when the window changes rather than the content: a shortened window left the
       // flip and the cap that were right for the old one, and with no page scroll the rows
       // that fell outside had nothing to bring them back short of closing the menu.
@@ -7074,7 +7199,22 @@
     // filter, and the view you had already walked out of came back as "(edited)" with
     // an Update offering to overwrite it with the new filter. Every mutation ends in a
     // render, so this is where the transition can be seen at all.
-    if (state.fromView && !Object.keys(viewParamObject()).length) state.fromView = null;
+    //
+    // And leaving it lands you in the built-in view, so the board becomes that view's: its
+    // memory is laid back over the defaults. Kept as the saved view left it, the next knob
+    // stored that board as the built-in view's whole memory — an archive switched on in All
+    // pucks was gone after a saved view, Reset to default, and one grouping change.
+    // Not for a saved view that *is* the plain board (`{name: "Everything"}`): opening it
+    // reaches here at once, and laying the memory over it drew something the view does
+    // not describe. And the sidebar after the restore, since its counts read the archive.
+    if (state.fromView && !Object.keys(viewParamObject()).length) {
+      var left = savedViews().filter(function (v) { return v && v.name === state.fromView; })[0];
+      state.fromView = null;
+      if (left && Object.keys(paramsOf(left)).length) {
+        restoreDisplay(state.focus);
+        refreshNav();
+      }
+    }
     // Emptying a scrollport's tall child *would* clamp its offsets to the origin — but the
     // clamp happens at layout, and nothing between here and the appends below reads
     // geometry, so the board is never measured while it is empty. That is what keeps an
@@ -7743,7 +7883,11 @@
   var root = document.documentElement;
   var saved = null;
   try { saved = localStorage.getItem("roadmap-theme"); } catch (e) {}
-  if (saved) root.setAttribute("data-theme", saved);
+  // Only a value the stylesheet has rules for. Anything else (`purple`, `Dark`) matched
+  // neither the `auto` nor the `dark` rule, so a dark system rendered light and Settings
+  // had nothing selected; it is removed, which is what `auto` is.
+  if (saved === "light" || saved === "dark") root.setAttribute("data-theme", saved);
+  else if (saved) { try { localStorage.removeItem("roadmap-theme"); } catch (e) {} }
 
   // Keep the browser status-bar color matched to the actual page background, so
   // it tracks both the system scheme and the in-app toggle (not just dark).
@@ -7810,7 +7954,13 @@
     var o = viewParamObject();
     return DISPLAY_LINK_KEYS.some(function (k) { return o[k] != null; });
   }
-  function refreshDisplayDot() { if (displayDot) displayDot.hidden = !displayDirty(); }
+  // The dot and Reset to default ask one question. Reset was drawn on a default board,
+  // where pressing it only closed the menu — a control that is only decoration.
+  function refreshDisplayDot() {
+    var dirty = displayDirty();
+    if (displayDot) displayDot.hidden = !dirty;
+    Array.prototype.forEach.call(document.querySelectorAll(".dp-resetwrap"), function (w) { w.hidden = !dirty; });
+  }
   function setDisplay(key, value) {
     // A fold belongs to the columns it was folded in. Changing the grouping replaces
     // every column, so carrying the keys over means folding a group nobody touched —
@@ -7937,7 +8087,7 @@
           var again = pop.querySelector('.dp-seg [aria-pressed="true"]');
           if (again && again.focus) again.focus();
         }
-      });
+      }, "Layout");
     seg.classList.add("dp-seg");
     [].forEach.call(seg.children, function (c) { c.classList.add("dp-segbtn"); });
     pop.appendChild(seg);
@@ -8031,7 +8181,9 @@
       });
     }
 
-    pop.appendChild(el("div", "dp-rule"));
+    var resetWrap = el("div", "dp-resetwrap");
+    resetWrap.hidden = !displayDirty();
+    resetWrap.appendChild(el("div", "dp-rule"));
     // "Save as view" used to sit here, and the saved view then appeared in the
     // sidebar — the action in one corner, its result in another. It lives behind
     // the title now, next to the views it joins. (It is still Linear's "set default
@@ -8064,7 +8216,8 @@
       afterEdit();
       toggleDisplayMenu();
     });
-    pop.appendChild(reset);
+    resetWrap.appendChild(reset);
+    pop.appendChild(resetWrap);
   }
   // Level 2: the values, with a way back. Picking one returns to level 1 rather than
   // closing the menu — a display choice is rarely the only one you came to make, and
@@ -8295,9 +8448,10 @@
       // and nothing else. Starting from empty would read as the board throwing the row
       // away because you touched one checkbox. "On screen" is `propShown`, not `propOn`:
       // the dates are chosen for you one at a time until a view names them.
+      // Below the list, where the first tick's swap for "Back to default" happens. At the top
+      // it took its height with it, and every row moved 53px under the finger that ticked.
       var note = el("div", "dp-note",
         "Chosen for you: everything the grouping does not already say. Tick to take over.");
-      pop.appendChild(note);
     }
     f.options().forEach(function (o) {
       var row = el("label", "fp-toggle");
@@ -8316,6 +8470,7 @@
       row.appendChild(el("span", null, o.label));
       pop.appendChild(row);
     });
+    if (note) { pop.appendChild(el("div", "dp-rule")); pop.appendChild(note); }
     if (state.props) {
       pop.appendChild(el("div", "dp-rule"));
       var auto = el("button", "fp-back dp-auto");
@@ -10094,13 +10249,14 @@
   // because the writable-repo probe fires from there.
   if (DEMO) installDemoGitHub();
   buildModal();
+  var bootParams = urlParams(); // what the link said, before anything rewrites it
   readUrl(); // a shared link decides the view before anything paints it
   // A link that *is* a saved view lands in it, as a click on its row does. The title and
   // the lit row already said so; only `fromView` did not, so a reload changed what the
   // next click did — a fold then went into the built-in view underneath (Ready opened
   // grouped by repo from then on), with no Reset or Update offered. Same link, same
   // click, one board.
-  var landedIn = activeSavedView();
+  var landedIn = landedView(bootParams);
   if (landedIn) state.fromView = landedIn.name;
   buildRepoChips();
   buildAgentChips();
@@ -12566,7 +12722,7 @@
     var seg = segmented(
       [["light", "Light"], ["dark", "Dark"], ["auto", "Auto"]],
       cur,
-      function (v) { setTheme(v); });
+      function (v) { setTheme(v); }, "Theme");
     seg.classList.add("set-seg");
     wrap.appendChild(seg);
     return wrap;
@@ -12721,7 +12877,7 @@
       state.focus = "all";
       state.fromView = null;
       readUrl();
-      var landed = activeSavedView();
+      var landed = landedView(urlParams());
       if (landed) state.fromView = landed.name;
       refreshNav();
       renderBoard();
