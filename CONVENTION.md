@@ -271,6 +271,11 @@ parent: auth          # a slug in this repo …
 parent: tor2dbear/pia-terminal#auth   # … or a puck anywhere on the board
 ```
 
+A parent can be an `adapted` item too — a checklist bullet with parts — because the
+link lives in the part's own file. Its slug is made from the bullet's text, though, so
+rewording the bullet breaks the link; the harvest flags the part `parent-missing` until
+its `parent:` is updated.
+
 Only the child stores anything. `children` and the rollup ("3/7 done") are derived
 at harvest from the `parent:` lines pointing at a puck — a stored `children:` list
 could disagree with them, and two truths is the one thing this product doesn't do.

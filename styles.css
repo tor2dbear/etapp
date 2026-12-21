@@ -1108,7 +1108,7 @@ body {
 @media (hover: hover) { a.owner:hover .owner-name { text-decoration: underline; } }
 .card-flags { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
 .flag {
-  display: flex; align-items: flex-start; gap: 6px;
+  display: flex; align-items: flex-start; gap: 6px; overflow-wrap: anywhere;
   font-size: var(--fs-sm);
   color: var(--later-ink);
   background: color-mix(in srgb, var(--later) 12%, transparent);
@@ -1192,7 +1192,11 @@ body {
 .modal-close:hover { color: var(--ink); border-color: var(--accent); }
 .modal-content { overflow-y: auto; padding: 22px; -webkit-overflow-scrolling: touch; }
 /* Title reserves room on the right so long titles don't run under the ✕. */
-.modal-title { margin: 0; padding-right: 40px; font-size: var(--fs-3xl); line-height: var(--lh-tight); letter-spacing: var(--tr-tight); }
+/* `anywhere`, not `break-word`: it is the one that lowers the min-content width, which is
+   what a flex or grid parent sizes by. A title, a flag or a rail value with one unbreakable
+   run — a snake_case name, an unresolved `owner/repo#slug` — pushed the puck page 160–220px
+   sideways on a phone, and the broken reference is exactly the case that shows the raw text. */
+.modal-title { overflow-wrap: anywhere; margin: 0; padding-right: 40px; font-size: var(--fs-3xl); line-height: var(--lh-tight); letter-spacing: var(--tr-tight); }
 /* Meta row mirrors the card: repo + status on the left, date pushed right. */
 .modal-meta { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .modal-idrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--ink-3); }
@@ -2005,10 +2009,10 @@ body.preload * { transition: none !important; }
 .detail-crumb { font-family: var(--mono); font-size: var(--fs-sm); color: var(--ink-3); display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
 .detail-crumb .repo-dot { width: 7px; height: 7px; }
 .props { display: flex; flex-direction: column; margin: 12px 0 4px; }
-.prop { display: grid; grid-template-columns: 76px 1fr; align-items: center; gap: 10px; min-height: 34px; padding: 6px 0; border-top: 1px solid var(--line); }
+.prop { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 10px; min-height: 34px; padding: 6px 0; border-top: 1px solid var(--line); }
 .prop:first-child { border-top: 0; }
 .prop-k { font-family: var(--mono); font-size: var(--fs-sm); color: var(--ink-3); }
-.prop-v { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--fs-md); color: var(--ink); }
+.prop-v { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-md); color: var(--ink); }
 .prop-muted { color: var(--ink-3); }
 .issue-cell { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .issue-link { color: var(--accent); text-decoration: none; font-family: var(--mono); font-size: var(--fs-md); }

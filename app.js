@@ -343,7 +343,7 @@
       }
       if (s.type === "parent-missing") return 'Parent "' + item.parent + '" doesn’t exist — typo, or the puck was renamed?';
       if (s.type === "parent-cycle") return 'Parent "' + item.parent + '" closes a loop — the link is ignored.';
-      if (s.type === "rollup-open") {
+      if (s.type === "rollup-open" && item.progress) {
         var open = item.progress.total - item.progress.done;
         return "Marked " + (STATUS_LABEL[item.status] || item.status).toLowerCase() + " but " + open +
           " of " + item.progress.total + " parts " + (open === 1 ? "is" : "are") + " still open.";
@@ -415,10 +415,18 @@
       // a stray `!` in front of a link to the image file. Re-emitting the preceding
       // character is the same shape the emphasis rule already uses, and it works on the
       // iOS versions a lookbehind does not.
-      .replace(/(^|[^!])\[([^\]]+)\]\((https?:[^)]+)\)/g, function (_, pre, t, u) { return pre + hold(mdLink(u, mdEmphasis(t))); })
+      //
+      // Bounded, and the classes stop at what cannot be in them: unbounded, every `[` with
+      // nothing to close it rescanned to the end of the paragraph — 8 s on a 200 KB body
+      // of `[a`, and an issue body or comment arrives through the same renderer. A NUL is
+      // a held code span, which inside a URL put `<code>` markup into the href; a space
+      // ends a URL, and a `"title"` after it (`&quot;` by now: esc ran first) is read and dropped (it used to be swallowed
+      // into the href). One level of balanced parens stays in — `…/wiki/Foo_(bar)` — and
+      // since a `(` must close before the next one, the scan cannot run on past it.
+      .replace(/(^|[^!])\[([^\[\]]{1,1000})\]\((https?:(?:[^()\s\u0000]|\([^()\s\u0000]{0,500}\)){1,2000})(?:\s+&quot;[^&\n]{0,300}&quot;)?\)/g, function (_, pre, t, u) { return pre + hold(mdLink(u, mdEmphasis(t))); })
       // A bare URL is a link everywhere else a reader meets one. Trailing sentence
       // punctuation is left outside the link; parens are not part of a URL here.
-      .replace(/(^|[\s(>])(https?:\/\/[^\s<>()]*[^\s<>().,;:!?])/g, function (_, pre, u) { return pre + hold(mdLink(u, u)); });
+      .replace(/(^|[\s(>])(https?:\/\/[^\s<>()\u0000]*[^\s<>().,;:!?\u0000])/g, function (_, pre, u) { return pre + hold(mdLink(u, u)); });
     out = mdEmphasis(out);
     // A held link's label can itself hold a code span, so one pass is not enough.
     // Indices only ever point backwards, so each pass strictly shrinks the work.
@@ -2470,9 +2478,13 @@
     var curId = safeDecode(location.hash.replace(/^#/, ""));
     // Mark entries we push so boot can tell a reload of an app-opened puck (state
     // set) from a genuine direct deep link (no state) and not duplicate the board.
-    var st = id ? { puck: id } : null;
+    // `depth`: how many puck entries stand between this one and the board, so "Back to the
+    // board" can go there from board → A → B rather than to A (`closeToBoard`).
+    var depthNow = (history.state && history.state.depth) || 0;
+    var push = id && id !== curId;
+    var st = id ? { puck: id, depth: push ? depthNow + 1 : Math.max(1, depthNow) } : null;
     try {
-      if (id && id !== curId) history.pushState(st, "", url);
+      if (push) history.pushState(st, "", url);
       else history.replaceState(st, "", url);
     } catch (e) {}
   }
@@ -2522,7 +2534,12 @@
     document.body.appendChild(modalBackdrop);
     document.addEventListener("keydown", function (e) {
       // Defer to the palette/help layers — their own Escape unwinds them first.
-      if (e.key === "Escape" && !cmdkVisible() && !helpOpen()) closeModal();
+      if (e.key !== "Escape" || cmdkVisible() || helpOpen()) return;
+      // Nor while the body is being written. Escape out of habit — to leave the field, to
+      // dismiss something — closed the whole puck and the text with it. Save and Cancel
+      // are the editor's two ways out; Escape is neither.
+      if (editingBody()) return;
+      closeModal();
     });
   }
 
@@ -4586,7 +4603,7 @@
     home.appendChild(el("span", null, currentViewTitle()));
     home.type = "button";
     home.title = "Back to the board";
-    home.addEventListener("click", function () { closeModal(); });
+    home.addEventListener("click", function () { closeToBoard(); });
     crumb.appendChild(home);
     // The parent sits in the path, not only in a field far down the rail: a
     // breadcrumb is where a reader learns the shape of things, and it puts the
@@ -4646,11 +4663,17 @@
           tabBtns[d.key].setAttribute("aria-selected", d.key === name ? "true" : "false");
         });
         var def = defs.filter(function (d) { return d.key === name; })[0];
-        if (def && def.load && !loadedSet[name]) { loadedSet[name] = true; def.load(item, def.panel); }
+        if (def && def.load && !loadedSet[name]) {
+          loadedSet[name] = true;
+          // A load that failed (a rate limit, a dropped connection) is tried again the next
+          // time the tab is picked, rather than showing its error until the puck is reopened.
+          def.load(item, def.panel).then(function (ok) { if (!ok) loadedSet[name] = false; });
+        }
       };
       defs.forEach(function (d) {
         var b = el("button", "tab-btn" + (d.key === "overview" ? " on" : ""), d.label);
         b.type = "button"; b.setAttribute("role", "tab");
+        b.dataset.tab = d.key; // `refreshDetail` reselects by it
         b.setAttribute("aria-selected", d.key === "overview" ? "true" : "false");
         b.addEventListener("click", function () { pick(d.key); });
         tabBtns[d.key] = b;
@@ -4938,11 +4961,11 @@
     var headers = { Accept: "application/vnd.github+json" };
     var tok = ghToken();
     if (tok) headers.Authorization = "Bearer " + tok;
-    fetch(url, { headers: headers })
+    return fetch(url, { headers: headers })
       .then(function (r) { if (!r.ok) throw new Error("History unavailable (" + r.status + ")"); return r.json(); })
       .then(function (commits) {
         panel.innerHTML = "";
-        if (!commits.length) { panel.appendChild(el("div", "activity-empty", "No history for this puck yet.")); return; }
+        if (!commits.length) { panel.appendChild(el("div", "activity-empty", "No history for this puck yet.")); return true; }
         var list = el("ol", "activity-list");
         commits.forEach(function (c) {
           var li = el("li", "activity-item");
@@ -4980,12 +5003,14 @@
           list.appendChild(li);
         });
         panel.appendChild(list);
+        return true;
       })
       .catch(function () {
         panel.innerHTML = "";
         panel.appendChild(el("div", "activity-empty", "Couldn’t load the history here (private repo or rate limit)."));
         var hist = linkEl("View history on GitHub ↗", (item.sourceUrl || "").replace("/blob/", "/commits/"));
         panel.appendChild(hist);
+        return false;
       });
   }
 
@@ -5000,12 +5025,16 @@
     if (tok) headers.Authorization = "Bearer " + tok;
     var base = "https://api.github.com/repos/" + item.repo + "/issues/" + item.issue;
     var issueUrl = "https://github.com/" + item.repo + "/issues/" + item.issue;
-    Promise.all([
+    var PAGE = 50;
+    return Promise.all([
       fetch(base, { headers: headers }).then(function (r) { if (!r.ok) throw new Error("issue " + r.status); return r.json(); }),
-      fetch(base + "/comments?per_page=50", { headers: headers }).then(function (r) { return r.ok ? r.json() : []; }),
+      // `null`, not `[]`: a refused or failed read is not an empty thread, and reading it
+      // as one told the reader "No comments yet." over a discussion they could not see.
+      fetch(base + "/comments?per_page=" + PAGE, { headers: headers })
+        .then(function (r) { return r.ok ? r.json() : null; }, function () { return null; }),
     ])
       .then(function (res) {
-        var issue = res[0], comments = res[1] || [];
+        var issue = res[0], comments = Array.isArray(res[1]) ? res[1] : [], failed = !Array.isArray(res[1]);
         panel.innerHTML = "";
         var head = el("div", "disc-head");
         var closed = issue.state === "closed";
@@ -5026,15 +5055,21 @@
           var cb = el("div", "disc-body"); cb.innerHTML = renderMd(c.body || ""); cm.appendChild(cb);
           panel.appendChild(cm);
         });
-        if (!comments.length) panel.appendChild(el("div", "activity-empty", "No comments yet."));
+        if (failed) panel.appendChild(el("div", "activity-empty", "Couldn’t load the comments here — read them on GitHub."));
+        else if (!comments.length) panel.appendChild(el("div", "activity-empty", "No comments yet."));
+        // One page is read. A full page means there may be more, and the thread must not
+        // look finished when it was only cut off.
+        else if (comments.length >= PAGE) panel.appendChild(el("div", "activity-empty", "The first " + PAGE + " comments — the rest are on GitHub."));
         var foot = el("div", "card-links");
         foot.appendChild(linkEl("Comment on GitHub ↗", issueUrl));
         panel.appendChild(foot);
+        return !failed;
       })
       .catch(function () {
         panel.innerHTML = "";
         panel.appendChild(el("div", "activity-empty", "Couldn’t load the discussion here (private repo or rate limit)."));
         panel.appendChild(linkEl("Open issue on GitHub ↗", issueUrl));
+        return false;
       });
   }
 
@@ -5045,7 +5080,21 @@
   }
   // A puck opens as a full-width page: the board + view-header hide and the detail
   // fills the content area (same on desktop and mobile). The breadcrumb is "back".
+  // Leaving a puck with the body editor open — Back, the breadcrumb, the sidebar, a link to
+  // another puck — never ran its Save or Cancel, and the text went with the pane. It is
+  // kept as a failed save's is, and the editor brings it back the next time it opens on
+  // that puck.
+  function keepOpenEditor() {
+    var ta = detailContent && detailContent.querySelector(".body-editor");
+    if (!ta || !currentDetailItem) return;
+    // Back at the puck's own text is nothing to keep — and an older draft kept earlier
+    // must go too, or the next open brings back text the writer has just undone.
+    if (ta.value === ta.startedFrom) forgetUnsaved(currentDetailItem);
+    else keepUnsaved(currentDetailItem, ta.value, ta.base);
+  }
   function openDetail(item) {
+    paneRefs();
+    keepOpenEditor();
     // Claim the pane *before* closing surfaces. A surface's onClose can fire the
     // write it was holding, and that write asks to refresh the puck it belongs to
     // — the one we're navigating away from. Naming the new puck first makes that
@@ -5098,7 +5147,7 @@
       tc.innerHTML = "";
       var back = el("button", "crumb-back", currentViewTitle());
       back.type = "button";
-      back.addEventListener("click", function () { closeModal(); });
+      back.addEventListener("click", function () { closeToBoard(); });
       tc.appendChild(back);
       tc.appendChild(sep());
       tc.appendChild(el("span", "crumb-title", item.title));
@@ -5121,6 +5170,19 @@
     }
   }
 
+  // The breadcrumb's first step and the phone's top-left button say "the board", and went
+  // one entry back — to the previous puck, when one puck was opened from another.
+  function closeToBoard() {
+    var n = (location.hash && history.state && history.state.depth) || 1;
+    if (n <= 1 || !location.hash) { closeModal(); return; }
+    if (modalBackdrop) {
+      modalBackdrop.hidden = true;
+      modalBackdrop.style.top = "";
+      document.body.classList.remove("modal-open");
+    }
+    ownBack = true;
+    history.go(-n);
+  }
   function closeModal() {
     if (modalBackdrop) {
       modalBackdrop.hidden = true;
@@ -5176,6 +5238,7 @@
   }
   function closeDetail() {
     paneRefs();
+    keepOpenEditor();
     selectedId = null;
     // Give up the puck *before* closing surfaces, for the same reason openDetail
     // claims the new one first: a surface's onClose can fire the write it held, and
@@ -10618,13 +10681,29 @@
     if (!isOpenPuck(item)) return;
     if (openSurfaces.length || editingBody()) { pendingRefresh = item; return; }
     pendingRefresh = null;
-    openModal(item);
+    refreshDetail(item);
   }
   function flushRefresh() {
     if (!pendingRefresh || openSurfaces.length || editingBody()) return;
     var it = pendingRefresh;
     pendingRefresh = null;
-    if (isOpenPuck(it)) openModal(it);
+    if (isOpenPuck(it)) refreshDetail(it);
+  }
+  // Redraw the open puck where the reader is. `openDetail` is the way *in*: Overview, at
+  // the top. A refresh runs it too — after every edit and rollback, and when the
+  // permissions probe answers at boot — and snapped a reader 900px down back to the top,
+  // and Activity or Discussion back to Overview.
+  function refreshDetail(item) {
+    paneRefs();
+    var tab = detailContent && detailContent.querySelector(".tab-btn.on");
+    var key = tab && tab.dataset.tab;
+    var y = workEl ? workEl.scrollTop : 0;
+    openDetail(item);
+    if (key && key !== "overview") {
+      var again = detailContent.querySelector('.tab-btn[data-tab="' + key + '"]');
+      if (again) again.click();
+    }
+    if (workEl) workEl.scrollTop = y;
   }
   function changeStatus(item, status) {
     if (status === item.status || !ghToken()) return;
@@ -11101,8 +11180,12 @@
     // Only cleared, never raised. An unresolved `parent:` has two possible flags and
     // two different fixes — a typo (`parent-missing`) or a loop (`parent-cycle`) — and
     // choosing between them is the harvester's job, not a guess made here.
+    //
+    // `parent-cycle` goes too. A link set here has already passed `wouldLoop`, so a parent
+    // that resolves is neither missing nor a loop — and keeping the flag left "closes a
+    // loop — the link is ignored" under the very link the rail now draws.
     if (parentId) {
-      item.signals = (item.signals || []).filter(function (g) { return g.type !== "parent-missing"; });
+      item.signals = (item.signals || []).filter(function (g) { return g.type !== "parent-missing" && g.type !== "parent-cycle"; });
     }
   }
 
@@ -11391,6 +11474,10 @@
       canWrite(other) && !wouldLoop(other, item.id);
   }
   function canAddMember(item) {
+    // An adapted item may be a parent: the member's `parent:` is written in the member's
+    // own file, never in the checklist. What it names is a slug made from bullet text, so
+    // rewording the bullet breaks the link — CONVENTION.md says so, and the harvest flags
+    // it `parent-missing` rather than losing it silently.
     if (!ghToken()) return false;
     // Creating the first member is precisely what an empty parent needs, and the old
     // condition made that unreachable: no existing candidate, no picker, no way to
@@ -11700,7 +11787,13 @@
     // What the edit starts from is what the save checks the file against: the board's
     // body, never the text restored below, which is the user's and not the file's.
     var startedFrom = item.body || "";
+    ta.startedFrom = startedFrom; // for `keepOpenEditor`, which may close the puck around it
     var unsaved = readUnsaved(item);
+    // …and the body the text was *written against*, which for restored text is the base it
+    // was kept with, not the board's body now. Kept again with the board's body as its base,
+    // a restored text lost its "the puck's text changed since you wrote it" warning on the
+    // next open, and Save then replaced text its writer had never seen.
+    ta.base = unsaved ? unsaved.base : startedFrom;
     ta.value = unsaved ? unsaved.text : startedFrom;
     // Restored text written against a body that has since changed: saving it replaces the
     // newer text, so that is said where the Save button is, not in a toast that goes away.
@@ -11713,7 +11806,7 @@
     if (unsaved) {
       actions.insertBefore(el("span", "body-edit-note", moved
         ? "Your unsaved text is back. The puck’s text changed since you wrote it — Save replaces the new text; Cancel keeps it."
-        : "Your unsaved text from the last attempt is back."), actions.firstChild);
+        : "Your unsaved text is back."), actions.firstChild);
     }
     bodyEl.innerHTML = ""; bodyEl.appendChild(ta); bodyEl.appendChild(actions);
     // Auto-grow so the whole body is visible without an inner scrollbar (nicer on mobile).
