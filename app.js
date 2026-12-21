@@ -716,25 +716,37 @@
   // and a quote is stripped on the way in but never written back, so a query holding one
   // lost a character per pass. No token can carry a `"` now, which is what lets `quoted()`
   // re-add one without escaping and makes serialize∘parse a fixed point.
+  // A token that *starts* with a quote — `"status: now"`, or `-"x"` — is free text, as the
+  // grammar says: the quotes are how text says it is not a field or a negation. It was
+  // parsed like any other token, so `"status: now"` became `status:" now"` and emptied
+  // the board. A quote further in (`tag:"two words"`) only shields whitespace.
   function tokenize(str) {
-    var out = [], cur = "", quote = null;
+    var out = [], cur = "", quote = null, lit = false, neg = false;
+    function push() {
+      if (cur || lit) out.push(lit ? { tok: cur, lit: true, neg: neg } : { tok: cur });
+      cur = ""; lit = false; neg = false;
+    }
     for (var i = 0; i < str.length; i++) {
       var c = str.charAt(i);
       if (quote) { if (c === quote) quote = null; else cur += c; continue; }
-      if (c === '"') { quote = c; continue; }
-      if (/\s/.test(c)) { if (cur) { out.push(cur); cur = ""; } continue; }
+      if (c === '"') {
+        if (cur === "" || cur === "-") { lit = true; neg = cur === "-"; cur = ""; }
+        quote = c; continue;
+      }
+      if (/\s/.test(c)) { if (cur || lit) push(); continue; }
       cur += c;
     }
-    if (cur) out.push(cur);
-    return out;
+    if (cur || lit) push();
+    return out.filter(function (o) { return o.tok; });
   }
 
   // Anything that isn't a known field or `is:` state stays free text, so a typo
   // narrows the search instead of silently disappearing.
   function parseQuery(str) {
     var terms = [];
-    tokenize(String(str || "")).forEach(function (tok) {
-      var neg = false;
+    tokenize(String(str || "")).forEach(function (o) {
+      var tok = o.tok, neg = false;
+      if (o.lit) { terms.push({ field: "text", op: "has", values: [lower(tok)], neg: o.neg }); return; }
       if (tok.charAt(0) === "-" && tok.length > 1) { neg = true; tok = tok.slice(1); }
       var c = tok.indexOf(":");
       if (c > 0) {
@@ -783,7 +795,10 @@
           // which serialized to `tag:` and came back as the text "tag:" — a different
           // query after one pass. Kept as typed instead, like any other token that says
           // nothing the grammar can use.
-          var vals = rest.split(",").map(lower).filter(Boolean);
+          var vals = rest.split(",").map(lower)
+            // `owner:@x` — the board writes owners with the `@`, so a reader types it too.
+            .map(function (v) { return name === "owner" ? v.replace(/^@/, "") : v; })
+            .filter(Boolean);
           if (vals.length) {
             terms.push({ field: name, op: "in", values: vals, neg: neg });
             return;
@@ -796,10 +811,16 @@
   }
 
   function quoted(v) { return /\s/.test(v) ? '"' + v + '"' : v; }
+  // How free text is spelled so it reads back as text: quoted when it would otherwise be
+  // a field (`a:b`), a negation (`-x`) or two words. One rule, for the query and for the
+  // palette's box, which re-parses what it shows on the next keystroke.
+  function textSpelling(v) { return /[\s:"]|^-/.test(v) ? '"' + v + '"' : v; }
   function serializeTerms(terms) {
     return terms.map(function (t) {
       var p = t.neg ? "-" : "";
-      if (t.field === "text") return p + quoted(t.values[0]);
+      // Text that would read back as something else — a field (`a:b`) or a negation (`-x`)
+      // — is quoted, which is what keeps it text (see `tokenize`).
+      if (t.field === "text") return p + textSpelling(t.values[0]);
       if (t.field === "is") return p + "is:" + t.values.join(",");
       if (t.field === "has") return p + "has:" + t.values[0];
       // `quoted` here too, and not only on the branches below. A date value is the one
@@ -932,23 +953,25 @@
       var sec = sectionForState(value);
       if (sec) return toggleSectionValue(sec, value, neg);
     }
+    // Present anywhere means ticked, so unticking takes it out of *every* term of this
+    // field that holds it. Asking only the first term — `tag:ui tag:dx`, untick dx —
+    // found no dx there and added one: the box stayed ticked and the query grew.
+    var present = terms.some(function (t) { return sameField(t, field, neg) && t.values.indexOf(value) !== -1; });
+    if (present) {
+      terms = terms.filter(function (t) {
+        if (!sameField(t, field, neg) || t.values.indexOf(value) === -1) return true;
+        t.values = t.values.filter(function (v) { return v !== value; });
+        return t.values.length > 0;
+      });
+      return setQueryTerms(terms);
+    }
     if (field === "is" || field === "has") {
-      for (var i = 0; i < terms.length; i++) {
-        if (sameField(terms[i], field, neg) && terms[i].values[0] === value) { hit = i; break; }
-      }
-      if (hit >= 0) terms.splice(hit, 1);
-      else terms.push({ field: field, op: "is", values: [value], neg: !!neg });
+      terms.push({ field: field, op: "is", values: [value], neg: !!neg });
       return setQueryTerms(terms);
     }
     for (var j = 0; j < terms.length; j++) if (sameField(terms[j], field, neg)) { hit = j; break; }
-    if (hit < 0) {
-      terms.push({ field: field, op: "in", values: [value], neg: !!neg });
-    } else {
-      var vals = terms[hit].values.slice();
-      var at = vals.indexOf(value);
-      if (at >= 0) vals.splice(at, 1); else vals.push(value);
-      if (vals.length) terms[hit].values = vals; else terms.splice(hit, 1);
-    }
+    if (hit < 0) terms.push({ field: field, op: "in", values: [value], neg: !!neg });
+    else terms[hit].values = terms[hit].values.concat([value]);
     setQueryTerms(terms);
   }
 
@@ -957,6 +980,13 @@
   function queryText() {
     return parseQuery(state.query).filter(function (t) { return t.field === "text" && !t.neg; })
       .map(function (t) { return t.values[0]; }).join(" ");
+  }
+  // The same text as the palette's box shows it — spelled, so that the next keystroke,
+  // which re-parses the box, reads it back as text: `"-wip"` shown bare as `-wip` became
+  // "everything without wip" after one space.
+  function queryTextSpelled() {
+    return parseQuery(state.query).filter(function (t) { return t.field === "text" && !t.neg; })
+      .map(function (t) { return textSpelling(t.values[0]); }).join(" ");
   }
 
   // ── the URL: the query's third face ─────────────────────────────────────────
@@ -3691,6 +3721,10 @@
   // Called *after* the builder clears the body, because that is what the builders do.
   // `title` omitted means level one: the surface's own name comes back and the way back goes.
   function surfaceLevel(body, title, onBack) {
+    // Escape at a level with a way back takes that way, as the Back control does: it closed
+    // the whole surface from level two, so the key and the button said different things.
+    var host = (body.closest && body.closest(".surface-body")) || body;
+    host.onBackKey = onBack || null;
     var sheet = body.closest && body.closest(".sheet");
     if (sheet) {
       var head = sheet.querySelector(".sheet-head");
@@ -3827,6 +3861,7 @@
       // panel with an empty one.
       if (cmdkVisible() || helpOpen() || (anyModalOpen() && !overPanel)) return;
       e.stopPropagation(); // this layer only — the modal beneath stays open
+      if (body.onBackKey) { e.preventDefault(); body.onBackKey(); return; } // one level, not the surface
       close();
     }
     // A click that *began* inside the surface is never an outside click, wherever it
@@ -8545,7 +8580,7 @@
     // walk out of the palette into it.
     popCmdkLayer = pushLayer([cmdkOverlay]);
     paletteBase = parseQuery(state.query).filter(function (t) { return t.field !== "text"; });
-    searchInput.value = queryText();
+    searchInput.value = queryTextSpelled();
     updateSearchClear();
     searchInput.focus();
     searchInput.select();
@@ -8976,9 +9011,34 @@
   // Set this section to exactly `next`, as one term. Written by rebuild rather than by
   // edit-in-place: a query that already spread the section over several terms (an old
   // link, a typed query) is consolidated on the first tick instead of growing a fourth.
-  function setSectionValues(f, next, neg) {
+  function setSectionValues(f, next, neg, tick) {
+    var terms = parseQuery(state.query);
+    // A term that also carries values this section does not own — `is:stale,member`,
+    // from a link or a saved view — is one OR, and splitting it made the leftover a
+    // conjunct: ticking `parent` gave `is:stale is:member,parent`, which matches nothing.
+    // Such a term is edited where it stands, so the OR stays one OR.
+    // Only for a tick, which widens within its section. `hideColumnTerm` narrows ("only
+    // members"), and folded into an OR it hid nothing: `is:stale,standalone` became
+    // `is:stale,member`, which still matched the column it was hiding. (No column is an
+    // `is:` bucket today — a hierarchy does not group columns — so nothing can fell this
+    // guard; it holds the rule for the day one is again.)
+    var mixed = tick && terms.filter(function (t) {
+      return termInSection(t, f, neg) && t.values.some(function (v) { return !ownsState(f, v); });
+    })[0];
+    if (mixed) {
+      var cur = sectionValues(f, neg);
+      var added = next.filter(function (v) { return cur.indexOf(v) === -1; });
+      terms = terms.filter(function (t) {
+        if (!termInSection(t, f, neg)) return true;
+        t.values = t.values.filter(function (v) { return !ownsState(f, v) || next.indexOf(v) !== -1; });
+        return t.values.length > 0;
+      });
+      if (mixed.values.length) mixed.values = mixed.values.concat(added);
+      else terms.push({ field: qfieldOf(f), op: f.states ? "is" : "in", values: added, neg: !!neg });
+      return setQueryTerms(terms.filter(function (t) { return t.values.length; }));
+    }
     var out = [];
-    parseQuery(state.query).forEach(function (t) {
+    terms.forEach(function (t) {
       if (!termInSection(t, f, neg)) { out.push(t); return; }
       var kept = t.values.filter(function (v) { return !ownsState(f, v); });
       if (kept.length) { t.values = kept; out.push(t); }
@@ -8987,10 +9047,17 @@
     setQueryTerms(out);
   }
   function toggleSectionValue(f, value, neg) {
+    // Ticking a value the query excludes (`-tag:ui`, or a status column hidden from the
+    // tray) wrote `-tag:ui tag:ui` and emptied the board. Including it replaces the
+    // exclusion instead.
+    var other = sectionValues(f, !neg);
+    if (other.indexOf(value) !== -1 && sectionValues(f, neg).indexOf(value) === -1) {
+      setSectionValues(f, other.filter(function (v) { return v !== value; }), !neg);
+    }
     if (!f.states) return toggleFilterValue(f.key, value, neg);
     var cur = sectionValues(f, neg);
     var at = cur.indexOf(value);
-    setSectionValues(f, at === -1 ? cur.concat([value]) : cur.filter(function (v) { return v !== value; }), neg);
+    setSectionValues(f, at === -1 ? cur.concat([value]) : cur.filter(function (v) { return v !== value; }), neg, true);
   }
   // Can this value match anything at all in this view? One that can't is a trap: it
   // commits, the board empties, and nothing says why. In Inbox that was every status
@@ -9009,9 +9076,28 @@
     for (var i = 0; i < DATA.items.length; i++) if (runQuery(DATA.items[i], probe)) return true;
     return false;
   }
+  // The query reads every value lowercased (`parseQuery`), so the panel's values are
+  // keyed the same way. Kept in their own case, a tag `UI-Kit` or an owner `TorBear`
+  // never matched its own term: the row was hidden as unreachable, and a field whose
+  // only values were mixed-case lost its whole row. The label keeps the case it has.
+  //
+  // A value the grammar has no spelling for is not offered: a `,` splits a value into
+  // two (a tag `a,b` ticked meant "a or b" and emptied the board) and a `"` is read as a
+  // quote and dropped. Offered, the row would write a different query from the one it
+  // shows, and could never be unticked.
+  function panelValues(f) {
+    var seen = dict(), out = [];
+    f.values().forEach(function (v) {
+      var key = lower(v.value);
+      if (/[,"]/.test(key) || seen[key]) return;
+      seen[key] = 1;
+      out.push({ value: key, label: v.label });
+    });
+    return out;
+  }
   function reachableValues(f) {
     var active = sectionValues(f, false).concat(sectionValues(f, true));
-    return f.values().filter(function (v) {
+    return panelValues(f).filter(function (v) {
       return active.indexOf(v.value) !== -1 || valueReachable(f, v.value);
     });
   }
@@ -9071,7 +9157,7 @@
   }
   // Level 1: which field. Level 2 replaces it in place (with a way back), so the
   // popover never grows a third column on a phone.
-  function renderFieldList(pop) {
+  function renderFieldList(pop, from) {
     pop.innerHTML = "";
     surfaceLevel(pop); // level one: the surface's own name back in the head, no way back
     pop.appendChild(el("div", "fp-label", "Add filter"));
@@ -9080,16 +9166,20 @@
       var row = el("button", "fp-row");
       row.type = "button";
       row.appendChild(el("span", null, f.label));
-      var on = sectionValues(f, false).length;
+      // Exclusions count too: `-tag:ui` is a filter on this field, and the row said none.
+      var on = sectionValues(f, false).length + sectionValues(f, true).length;
       if (on) row.appendChild(el("span", "fp-n", String(on)));
       row.appendChild(icon("chev-right", "fp-chev"));
       row.addEventListener("click", function () { renderValueList(pop, f); });
       pop.appendChild(row);
+      // Back from a field lands on that field's row. Every level is rebuilt in place, which
+      // took the focused node with it and left focus on <body>.
+      if (from === f) row.focus();
     });
   }
   function renderValueList(pop, f) {
     pop.innerHTML = "";
-    surfaceLevel(pop, f.label, function () { renderFieldList(pop); });
+    surfaceLevel(pop, f.label, function () { renderFieldList(pop, f); });
 
     var all = reachableValues(f);
     var box = el("div", "fp-values");
@@ -9107,22 +9197,35 @@
     pop.appendChild(more);
 
     function paint() {
+      // The checkbox that had focus, so the rebuild can give it back.
+      var had = box.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.value : null;
       box.innerHTML = "";
-      var active = sectionValues(f, false);
+      var active = sectionValues(f, false), excluded = sectionValues(f, true);
       var q = searchBox ? searchBox.value.trim().toLowerCase() : "";
-      var matches = all.filter(function (v) { return !q || v.value.indexOf(q) !== -1; });
+      // What the row says, not only its key: a parent reads as its title, and searching
+      // for the title found nothing because only the id was searched.
+      var matches = all.filter(function (v) { return !q || lower(v.label + " " + v.value).indexOf(q) !== -1; });
       var collapsed = !q && !expanded && matches.length > CAP;
       (collapsed ? matches.slice(0, CAP) : matches).forEach(function (v) {
         var isOn = active.indexOf(v.value) !== -1;
-        var row = el("label", "fp-val" + (isOn ? " on" : ""));
+        var isOut = excluded.indexOf(v.value) !== -1;
+        var row = el("label", "fp-val" + (isOn ? " on" : "") + (isOut ? " out" : ""));
         var cb = document.createElement("input");
         cb.type = "checkbox"; cb.checked = isOn;
+        cb.dataset.value = v.value;
         cb.addEventListener("change", function () { toggleSectionValue(f, v.value, false); paint(); });
         row.appendChild(cb);
         row.appendChild(el("span", "fp-vlabel", v.label));
+        // An excluded value says so — the query names it, and an unmarked row read as
+        // "not filtered" (ticking it now replaces the exclusion; see toggleSectionValue).
+        if (isOut) row.appendChild(el("span", "fp-out", "excluded"));
         row.appendChild(el("span", "fp-n", String(countFor(f, v.value))));
         box.appendChild(row);
       });
+      if (had != null) {
+        var back = box.querySelector('input[data-value="' + (window.CSS && CSS.escape ? CSS.escape(had) : had) + '"]');
+        if (back) back.focus();
+      }
       if (!matches.length) box.appendChild(el("div", "fp-empty", "Nothing to filter by"));
       if (!q && matches.length > CAP) {
         more.hidden = false;
@@ -9132,6 +9235,11 @@
     more.addEventListener("click", function () { expanded = !expanded; paint(); });
     if (searchBox) searchBox.addEventListener("input", paint);
     paint();
+    // Into a level, focus goes into it — the search when there is one, else the first value.
+    // Not the search on touch: a focused field there raises the keyboard over the list.
+    var coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+    var first = (!coarse && searchBox) || box.querySelector("input");
+    if (first) first.focus();
   }
 
   // ── saved views ─────────────────────────────────────────────────────────────
@@ -9748,6 +9856,18 @@
       return Object.keys(trayColumns.keys).some(function (k) { return valueNamesColumn(g, v, k); });
     });
   }
+  // Asked of what the sidebar actually draws and presses, not of the data: a repo row is
+  // pressed only by its exact `owner/name` (a short name typed in ⌘K presses nothing),
+  // and an agent row is drawn only while the queue has live pucks (`placeCounts`).
+  function placeShown(t, terms) {
+    var same = terms.filter(function (u) { return !u.neg && u.field === t.field; }).length;
+    if (same > 1) return false;
+    var live = t.field === "agent" ? placeCounts().agent : null;
+    return t.values.every(function (v) {
+      if (t.field === "repo") return DATA.sources.some(function (s) { return lower(s.repo) === v; });
+      return Object.keys(live).some(function (a) { return lower(a) === v; });
+    });
+  }
   function chipsData() {
     var out = [];
     // Places are deliberately absent. A repo or a discipline queue is somewhere you
@@ -9763,7 +9883,12 @@
       // accident — places lived in their own Sets and simply were not in `state.query`
       // — and is now a stated rule about *presentation*, which is all it ever was. The
       // negation is not a place (there is no row for "not PIA"), so it keeps its chip.
-      if (!t.neg && PLACE_FIELDS_ORDER.indexOf(t.field) !== -1) return;
+      //
+      // Only a place the sidebar *can* show, though. `repo:nope` presses no row, so it
+      // left an empty board with no chip, no pressed row and — with one other chip —
+      // no Clear all either. And two terms of one place field are an AND that two
+      // pressed rows cannot say (`repo:alpha repo:beta`: both rows lit, zero cards).
+      if (!t.neg && PLACE_FIELDS_ORDER.indexOf(t.field) !== -1 && placeShown(t, terms)) return;
       // Nor a term the tray is already showing, in the words the tray uses. `Not
       // Status: Done ×` in this row and `Done 102 👁` at the end of the board are the
       // same statement and the same single click — except one of them carries the

@@ -2519,7 +2519,8 @@ body.preload * { transition: none !important; }
   display: flex; align-items: center; gap: 8px; padding: 5px 4px; border-radius: var(--r-sm);
   font-size: var(--fs-md); color: var(--ink); cursor: pointer;
 }
-.fp-val:hover { background: var(--line); }
+@media (hover: hover) { .fp-val:hover { background: var(--line); } }
+.fp-out { margin-left: auto; font-family: var(--mono); font-size: var(--fs-xs); color: var(--ink-3); }
 .fp-val input { accent-color: var(--accent); cursor: pointer; }
 .fp-val .fp-n { margin-left: auto; color: var(--ink-3); font-family: var(--mono); font-size: var(--fs-xs); }
 .fp-vlabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

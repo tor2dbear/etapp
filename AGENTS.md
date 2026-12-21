@@ -68,12 +68,13 @@ status:now,next        field match — a value list means "or"
 repo:pia-terminal      short name, owner/name or display name all work
 tag:ui  label:ui       tags (aliases: label, labels, tags)
 agent:backend          discipline routing (alias: discipline)
-owner:tor2dbear        the owner field
+owner:tor2dbear        the owner field (owner:@tor2dbear works too)
 priority:high          urgent | high | medium | low
 issue:42               the linked issue number
 target:<=2026-11-30    the horizon (updated/created take the same operators)
 parent:auth            the parent — slug, id or owner/repo#slug (aliases: etapp, epic)
-"grep context"         free text over title, body, tags and repo name
+"grep context"         free text over title, body, tags and repo name — a quoted
+                       token is always text, so "status: now" searches for those words
 has:priority           the field is set at all; -has:priority is "no priority"
 ```
 
