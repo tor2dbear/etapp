@@ -1441,6 +1441,12 @@
   // Apply a view's params to the board. `reset` makes them authoritative (a saved
   // view is a complete description); the boot path leaves untouched keys alone
   // because there is nothing to reset yet.
+  // The groupings whose buckets are a closed set, so a fold key outside it is a typo
+  // rather than a bucket that is empty for now (see the end of `applyParams`).
+  var CLOSED_GROUPS = table({
+    status: function () { return DATA.statuses; },
+    priority: function () { return PRIORITIES.concat([NO_VALUE]); },
+  });
   function applyParams(got, reset) {
     if (reset) {
       state.query = "";
@@ -1461,7 +1467,15 @@
     // choice, since the boot path is layering a URL over stored preferences and has
     // nothing to say about keys it does not carry.
     if (got.props != null) state.props = parseProps(got.props);
+    var groupBefore = state.group;
     if (GROUPS[got.group]) state.group = got.group;
+    // A fold belongs to the grouping it was made under — `setDisplay` says so when the
+    // grouping changes in the menu, and a link that names another grouping is the same
+    // change arriving by URL. Without this, folds from the view's memory were laid over
+    // the link's grouping: "Unrouted" folded under agent shut "No priority" under a
+    // `?group=priority` link (both are the empty bucket), and the link was rewritten to
+    // claim a fold it never named.
+    if (got.collapsed == null && state.group !== groupBefore) state.collapsed.clear();
     // `setDisplay` clears the folds when the grouping changes, for the reason written
     // there; a link arriving with both had no equivalent. A headless grouping is the case
     // where it matters most, because there is no control to undo the fold with.
@@ -1475,6 +1489,20 @@
     }
     if (got.view) got.view = canonicalView(got.view);
     if (VIEWS[got.view]) state.focus = got.view;
+    // Keys a link folds that can never name a group under the grouping drawn here fold
+    // nothing, and nothing on screen can unfold them — no group has a caret for them — yet
+    // they rode along in the URL, lit the Display dot and passed into the view's memory
+    // with the next fold. Dropped as the link is read. Only where the set of groups is
+    // closed (status, priority): under agent or target a key with no pucks today is a
+    // bucket that is empty for now, and a saved view that folds it must still read as
+    // itself, not as "(edited)" the moment it is opened.
+    // After the view, which can change the grouping that is drawn.
+    var closedKeys = CLOSED_GROUPS[effectiveGroup()];
+    if (got.collapsed != null && state.collapsed.size && closedKeys) {
+      var can = dict();
+      closedKeys().forEach(function (k) { can[k] = 1; });
+      state.collapsed.forEach(function (k) { if (!can[k]) state.collapsed.delete(k); });
+    }
     // After the view, because the view is part of what proposes: the inbox has one status
     // column and draws `repo`, whose proposal is not `status`'s. Normalised before the
     // view was read, a chosen `order,updated` in `?view=inbox` was compared with the
@@ -5102,9 +5130,17 @@
     // Pop the entry this puck pushed, so the URL + history stay in sync and a
     // Forward press re-opens it; popstate then runs closeDetail. When there's no
     // hash (nothing pushed), close directly.
-    if (location.hash) history.back();
+    if (location.hash) { ownBack = true; history.back(); }
     else closeDetail();
   }
+  // Set while the board pops its own puck entry. That entry carries whatever the board
+  // became while the puck was open — a filter typed in ⌘K is written into it — so the
+  // entry it lands on is the stale one, and `syncHash` must not read the board back from
+  // it (it would throw away the filter just applied). A Back the reader presses is not
+  // ours and is read. No path reaches this today — a filter picked over a puck leaves the
+  // puck in place first (`exitPuckView`), so the entry popped here matches the board —
+  // and so no test can fell it; the check in `shell.test.mjs` holds the path that exists.
+  var ownBack = false;
   // Navigating the sidebar (a view/repo/tag/agent) while a puck is open should
   // return to the board — otherwise the board changes behind the still-open puck.
   // Unlike closeModal (which pops one entry), this normalizes straight to the board:
@@ -7658,32 +7694,23 @@
   var DISPLAY_DEFAULTS = table({ view: "board", sort: null, group: "status", showDone: false, showEmpty: true });
   var displayBtn = document.getElementById("displayBtn");
   var displayDot = document.getElementById("displayDot");
+  // Whether the board differs from what this view draws with no choice at all — asked of
+  // the **link**, which is the one place that answer is already settled. `viewParamObject`
+  // runs every display key through `effectiveParams`, which drops what this view cannot
+  // show: an archive toggle in Ready, `empty` in the list, a grouping the view falls back
+  // from, folds under a headless grouping. Reading raw `state` here asked a different
+  // question, and the dot lit over boards whose URL and every Display control said
+  // default — `?view=inbox&group=repo` draws exactly `?view=inbox`, and lit it. One
+  // question, one answer, for the dot, the URL and Reset.
+  //
+  // `layout` is left out on purpose: it is not an arrangement of this board but a choice
+  // about how you read it, and the menu says so with its shape — a segmented control at
+  // the top, apart from the field rows. It stays in the URL, in a saved view and in the
+  // view's memory; only the dot does not call it a change.
+  var DISPLAY_LINK_KEYS = ["group", "sort", "done", "empty", "collapsed", "props"];
   function displayDirty() {
-    for (var k in DISPLAY_DEFAULTS) {
-      // `sort` is skipped for the same reason `props` is not in the table at all: its
-      // default is `null` and this loop compares by identity, so every chosen chain reads
-      // as changed — including one deliberately returned to what the board draws anyway.
-      // `sortChosen()` is the question the URL writer and the ordering menu already ask.
-      //
-      // `view` — the layout — is skipped because it is not an *arrangement* of this board
-      // but a choice about how you read it, and the menu already says so with its shape:
-      // a segmented control at the top, above and apart from the field rows. This file
-      // conceded as much when the display became per-view ("the one that reads as a
-      // preference about the device"), and kept it in only so the built-in views would
-      // not differ from the saved ones by exactly one key. The dot lighting for
-      // board → list was that concession showing on screen. It stays in the URL, in a
-      // saved view and in the view's memory — only these two controls stop calling it a
-      // change. Skipping it here **requires** the reset below to leave it alone, per the
-      // rule stated two lines down.
-      if (k !== "sort" && k !== "view" && state[k] !== DISPLAY_DEFAULTS[k]) return true;
-    }
-    if (sortChosen()) return true;
-    // Not in DISPLAY_DEFAULTS because its default is `null` and the loop above compares by
-    // identity — every Set would read as changed, including one holding every property.
-    if (state.props) return true;
-    // A folded group is a display change like any other, so the dot has to see it —
-    // otherwise "Reset to default" would change something the dot said was default.
-    return state.view === "list" && state.collapsed.size > 0;
+    var o = viewParamObject();
+    return DISPLAY_LINK_KEYS.some(function (k) { return o[k] != null; });
   }
   function refreshDisplayDot() { if (displayDot) displayDot.hidden = !displayDirty(); }
   function setDisplay(key, value) {
@@ -9051,7 +9078,10 @@
   // commit, and who may save is decided by repo permissions — which is how we get
   // Linear's "set default for everyone" without building a role model.
   function savedViews() {
-    var vs = (DATA.config && DATA.config.views) || [];
+    var vs = DATA.config && DATA.config.views;
+    // Hand-editable, so anything can be there: `"views": {}` threw on `.filter` and drew
+    // an empty board for every reader. A value that is not a list holds no views.
+    if (!Array.isArray(vs)) return [];
     return vs.filter(function (v) { return v && v.name; });
   }
   function paramsOf(v) {
@@ -9198,8 +9228,19 @@
     });
     host.appendChild(seg);
   }
-  // Both writes go through the same helper: read the config, change `views`, commit.
-  function writeViews(views, message, done) {
+  // Every write goes through the same helper: read the config, change `views`, commit.
+  //
+  // `change` is applied to the views **as the file holds them now**, not to the board's
+  // copy. That copy is the harvest's, up to an hour old, and writing it back replaced the
+  // file's list with it: a view saved in another tab, or saved here a minute ago and not
+  // yet harvested, was deleted by the next save — with "✓ Saved" said both times. Same rule
+  // as a puck's write ("a write starts from the file"), and the same reason. Nameless
+  // entries in the file ride along untouched, since the change only ever names views.
+  //
+  // One write at a time, too: a double click on Update sent two PUTs on one sha and
+  // reported the second one's 409 as a failure after the first had landed.
+  var viewsChain = Promise.resolve();
+  function writeViews(change, message, done) {
     var repo = aggregatorRepo();
     if (!repo) { toast("✗ No aggregator repo configured", true); return; }
     toast("Saving…");
@@ -9210,10 +9251,13 @@
     // the destination's own parameters. Your navigation is the newer truth. The write
     // still lands; only the claim on "which view you are in" defers to it.
     var wroteFrom = state.fromView;
-    commitViews(repo, views, message)
-      .then(function () {
+    var run = viewsChain.catch(function () {}).then(function () { return commitViews(repo, change, message); });
+    viewsChain = run;
+    trackWrite(run);
+    run
+      .then(function (written) {
         DATA.config = DATA.config || dict();
-        DATA.config.views = views; // optimistic: the harvest will confirm it
+        DATA.config.views = written; // what the file now holds: the harvest will confirm it
         // Before the repaint, not after: every one of these callbacks adjusts the
         // provenance the repaint is about to read. Renaming the view you were editing
         // ran it afterwards, so the paint in between looked up a name that no longer
@@ -9231,10 +9275,11 @@
       })
       .catch(function (err) { toast("✗ " + err.message, true); });
   }
-  function commitViews(repo, views, message) {
+  function commitViews(repo, change, message) {
     var token = ghToken();
     var api = "https://api.github.com/repos/" + repo + "/contents/board.config.json";
-    var errItem = { repo: repo, repoName: repo, sourcePath: "board.config.json" };
+    var errItem = { repo: repo, repoName: repo, sourcePath: "board.config.json", what: "board.config.json" };
+    var views = null;
     var headers = { Authorization: "Bearer " + token, Accept: "application/vnd.github+json" };
     return fetch(api, { headers: headers, cache: "no-store" })
       .then(function (r) { assertRead(r, errItem); return r.json(); })
@@ -9249,6 +9294,7 @@
         if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
           throw new Error("board.config.json in " + repo + " is not an object — nothing was saved");
         }
+        views = change(Array.isArray(cfg.views) ? cfg.views.slice() : []);
         if (views.length) cfg.views = views; else delete cfg.views;
         var out = JSON.stringify(cfg, null, 2) + "\n";
         return fetch(api, {
@@ -9257,7 +9303,7 @@
           body: JSON.stringify({ message: message, content: b64encode(out), sha: info.sha }),
         });
       })
-      .then(function (r) { assertWrite(r, errItem); });
+      .then(function (r) { assertWrite(r, errItem); return views; });
   }
 
   // ── Sync now: ask CI for a fresher harvest, from the board ──────────────────
@@ -9365,10 +9411,38 @@
   // The demo answers GitHub inside the page and keeps its edits in memory, so a reload
   // there would throw away the work the visitor just did and re-seed from the fixture
   // — a "sync" that undoes your changes is not the feature being demonstrated.
-  function finishSync() {
+  // Something a reload would throw away: a body being written, a picker or panel in use
+  // (the New puck form), a write between its read and its PUT. The wait for a run is spent
+  // inside a puck as often as not, so this is the expected case, not an edge.
+  function busyForReload() {
+    return editingBody() || openSurfaces.length > 0 || anyModalOpen() || writesInFlight > 0;
+  }
+  var reloadWaiting = null;
+  // A write begun after the dispatch may have missed the harvest it ran, and the reload
+  // would put that harvest's copy over the edit the board is showing: the puck back at
+  // its old text, under a "✓ Synced". Then there is no reload, and the toast says why.
+  function reloadOrNot(startedAt) {
+    if (writesStarted !== startedAt) {
+      try { sessionStorage.removeItem(SYNCED_KEY); } catch (e) {}
+      toast("✓ Sync finished — not reloaded, since an edit made meanwhile may not be in it yet; the next sync has it");
+      return;
+    }
+    location.reload();
+  }
+  function finishSync(startedAt) {
     if (DEMO) { toast("✓ Sync finished — the live board reloads here"); return; }
     try { sessionStorage.setItem(SYNCED_KEY, DATA.generatedAt || ""); } catch (e) {}
-    location.reload();
+    // Never over work in progress: the reload used to land on an open body editor and
+    // drop the text without a word. It waits until nothing is in hand, and says so.
+    if (!busyForReload()) { reloadOrNot(startedAt); return; }
+    toast("✓ Sync finished — the board reloads when you are done editing");
+    if (reloadWaiting) return;
+    reloadWaiting = setInterval(function () {
+      if (busyForReload()) return;
+      clearInterval(reloadWaiting);
+      reloadWaiting = null;
+      reloadOrNot(startedAt);
+    }, 1000);
   }
   // Read at boot: the other half of the reload. Without it the run ends by restoring
   // the page to exactly the state it started in — the button back at `sync now`, no
@@ -9396,6 +9470,7 @@
     syncing = true;
     refreshSyncButton();
     var deadline = Date.now() + SYNC_TIMEOUT_MS;
+    var startedAt = writesStarted;
     latestRun()
       .then(function (prev) {
         var since = prev ? prev.id : 0;
@@ -9414,7 +9489,7 @@
       })
       .then(function (run) {
         if (!run) { toast("Sync is taking longer than usual — it will finish on its own; reload then.", true); return; }
-        if (run.conclusion === "success") return finishSync();
+        if (run.conclusion === "success") return finishSync(startedAt);
         // `sync.yml` runs under `concurrency: cancel-in-progress`, so a push landing
         // mid-run cancels ours — and the run that replaced it harvests the same
         // sources, so nothing was lost and there is nothing to repair. Calling that
@@ -9470,7 +9545,7 @@
         // the new one on the end, so saving over a view silently moved it to the bottom
         // of the sidebar: an edit that reorders the list is doing something it never
         // said it would.
-        writeViews(withView(savedViews(), name, params), "roadmap: save view “" + name + "”",
+        writeViews(function (fv) { return withView(fv, name, params); }, "roadmap: save view “" + name + "”",
           function () { state.fromView = name; }); // you are now in the view you just made
       },
     });
@@ -9483,9 +9558,15 @@
     // a record that then takes its keys from data, and the two are the same record.
     var out = views.slice(), entry = table({ name: name }), at = -1;
     for (var k in params) entry[k] = params[k];
-    for (var i = 0; i < out.length; i++) if (out[i].name === name) { at = i; break; }
+    for (var i = 0; i < out.length; i++) if (out[i] && out[i].name === name) { at = i; break; }
     if (at < 0) out.push(entry); else out[at] = entry;
     return out;
+  }
+  // The entry the file holds under this name, or a refusal that says so: a view removed or
+  // renamed in another tab since this board loaded is not one we can act on by name.
+  function viewNamed(fv, name) {
+    for (var i = 0; i < fv.length; i++) if (fv[i] && fv[i].name === name) return i;
+    throw new Error("The view “" + name + "” is no longer in board.config.json — nothing was saved");
   }
   // "Update High" — the action that was missing. Editing a saved view meant pressing
   // Save and retyping its name exactly: replace-by-collision, where nothing said it
@@ -9494,7 +9575,7 @@
   function updateSavedView(v) {
     var params = viewParamObject();
     if (!Object.keys(params).length) { toast("✗ Nothing to save — this is the default board", true); return; }
-    writeViews(withView(savedViews(), v.name, params), "roadmap: update view “" + v.name + "”",
+    writeViews(function (fv) { return withView(fv, v.name, params); }, "roadmap: update view “" + v.name + "”",
       function () { state.fromView = v.name; });
   }
   function renameSavedView(v) {
@@ -9515,14 +9596,15 @@
         // Renaming onto a name that already exists would leave two rows labelled the
         // same and `withView` unable to say which one a later save means. Drop the
         // other — the rule the save path has always applied to a name clash.
-        var views = savedViews().filter(function (x) { return x === v || x.name !== name; });
-        var at = views.indexOf(v);
-        if (at < 0) return;
-        var entry = dict();
-        for (var k in v) entry[k] = v[k];
-        entry.name = name;
-        views[at] = entry;
-        writeViews(views, "roadmap: rename view “" + v.name + "” → “" + name + "”",
+        var from = v.name;
+        writeViews(function (fv) {
+          var at = viewNamed(fv, from), entry = dict();
+          for (var k in fv[at]) entry[k] = fv[at][k];
+          entry.name = name;
+          fv[at] = entry;
+          // The rule the save path has always applied: one name, one view.
+          return fv.filter(function (x, i) { return i === at || !x || x.name !== name; });
+        }, "roadmap: rename view “" + from + "” → “" + name + "”",
           function () {
             // Provenance follows the entry, not the name. Two ways it moves here:
             if (state.fromView === v.name) state.fromView = name; // you were in the view being renamed
@@ -9540,26 +9622,33 @@
   // the end, because a copy belongs next to what it came from; Rename is one row away
   // in the same menu.
   function duplicateSavedView(v) {
-    var taken = dict();
-    savedViews().forEach(function (x) { taken[x.name] = 1; });
-    var base = v.name + " copy", name = base, n = 2;
-    while (taken[name]) name = base + " " + n++;
-    var views = savedViews().slice(), entry = dict();
-    for (var k in v) entry[k] = v[k];
-    entry.name = name;
-    views.splice(views.indexOf(v) + 1, 0, entry);
+    // The copy is made from the file's entry and named against the file's names, inside
+    // the write — see `writeViews`.
+    var from = v.name, entry = null;
+    function copy(fv) {
+      var at = viewNamed(fv, from), taken = dict();
+      fv.forEach(function (x) { if (x && x.name) taken[x.name] = 1; });
+      var base = from + " copy", name = base, n = 2;
+      while (taken[name]) name = base + " " + n++;
+      entry = dict();
+      for (var k in fv[at]) entry[k] = fv[at][k];
+      entry.name = name;
+      fv.splice(at + 1, 0, entry);
+      return fv;
+    }
     // Land in the copy — *the whole copy*. Claiming its name while leaving the board
     // where it was made the title read "X copy (edited)" over a filter that had nothing
     // to do with it, and Update then offered to overwrite the copy with that filter.
     // Duplicating a view is a way of going to it, so go: `applySavedView` sets the
     // parameters and the provenance together, which is also what tells the two
     // identical entries apart (see `activeSavedView`).
-    writeViews(views, "roadmap: duplicate view “" + v.name + "”",
+    writeViews(copy, "roadmap: duplicate view “" + from + "”",
       function () { applySavedView(entry); });
   }
   function removeSavedView(v) {
     if (!window.confirm("Remove the saved view “" + v.name + "”?")) return;
-    writeViews(savedViews().filter(function (x) { return x !== v; }), "roadmap: remove view “" + v.name + "”",
+    var gone = v.name;
+    writeViews(function (fv) { return fv.filter(function (x) { return !x || x.name !== gone; }); }, "roadmap: remove view “" + gone + "”",
       function () { if (state.fromView === v.name) state.fromView = null; });
   }
 
@@ -9818,6 +9907,13 @@
   if (DEMO) installDemoGitHub();
   buildModal();
   readUrl(); // a shared link decides the view before anything paints it
+  // A link that *is* a saved view lands in it, as a click on its row does. The title and
+  // the lit row already said so; only `fromView` did not, so a reload changed what the
+  // next click did — a fold then went into the built-in view underneath (Ready opened
+  // grouped by repo from then on), with no Reset or Update offered. Same link, same
+  // click, one board.
+  var landedIn = activeSavedView();
+  if (landedIn) state.fromView = landedIn.name;
   buildRepoChips();
   buildAgentChips();
   buildFocusControl();
@@ -9839,16 +9935,46 @@
     var ic = icon(spec[1]);
     if (spec[2]) elm.insertBefore(ic, elm.firstChild); else elm.appendChild(ic);
   });
+  var drawerMq = window.matchMedia("(max-width: 899px)");
+  var sidebarEl = document.getElementById("sidebar");
+  // Below the breakpoint the sidebar is a drawer, and a closed drawer is off screen but
+  // not out of reach: it is moved by `transform` alone, so Tab walked into it — the
+  // workspace button at x=−248, the search at x=−83 — landing on controls nobody can see.
+  // `inert` while closed takes it out of the tab order and the accessibility tree; the
+  // toggle says which state it is in.
+  function markDrawer() {
+    var open = !!appEl && appEl.classList.contains("menu-open");
+    if (sidebarEl) {
+      if (drawerMq.matches && !open) sidebarEl.setAttribute("inert", "");
+      else sidebarEl.removeAttribute("inert");
+    }
+    if (menuBtn) menuBtn.setAttribute("aria-expanded", drawerMq.matches && open ? "true" : "false");
+  }
   function setMenu(open) {
     if (!appEl) return;
     appEl.classList.toggle("menu-open", open);
     if (scrimEl) scrimEl.hidden = !open;
+    markDrawer();
   }
   function maybeCloseMenu() {
-    if (window.matchMedia("(max-width: 899px)").matches) setMenu(false);
+    if (drawerMq.matches) setMenu(false);
   }
   if (menuBtn) menuBtn.addEventListener("click", function () { setMenu(!appEl.classList.contains("menu-open")); });
   if (scrimEl) scrimEl.addEventListener("click", function () { setMenu(false); });
+  if (drawerMq.addEventListener) drawerMq.addEventListener("change", markDrawer);
+  markDrawer();
+  // Escape closes an open drawer, as it closes every other layer, and hands focus back to
+  // the toggle that opened it. Only when nothing stacked above the drawer wants the key.
+  // In the capture phase, and the key stops here: the drawer opens *over* a puck page,
+  // whose own Escape listener was registered first, so one press closed both.
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape" || !appEl || !appEl.classList.contains("menu-open") || !drawerMq.matches) return;
+    if (openSurfaces.length || cmdkVisible() || helpOpen() || anyModalOpen()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    setMenu(false);
+    if (menuBtn) { try { menuBtn.focus(); } catch (err) {} }
+  }, true);
 
   // ── GUI editing: write pucks back to git from the browser ────────────────
   // Zero-backend. With a fine-grained GitHub token (kept only in this browser's
@@ -10159,7 +10285,7 @@
     var e = new Error(r.status === 403 || r.status === 404
       ? "No write access to " + item.repoName + " — your token needs Contents: write on that repo"
       : r.status === 409 || r.status === 422
-        ? "The puck changed in " + item.repoName + " while saving — nothing was written; try again"
+        ? (item.what || "The puck") + " changed in " + item.repoName + " while saving — nothing was written; try again"
         : "write failed (" + r.status + ")");
     e.status = r.status;
     e.phase = "write";
@@ -10180,11 +10306,23 @@
   // and the second was refused — or, the other way round, a failing first write rolled
   // the board back past the second. Chained, each write reads what the one before it left.
   var writeChains = dict();
+  // Writes on their way: a reload would cut one off between its read and its PUT. And
+  // writes begun at all, counted so Sync now can tell whether one began after the run it
+  // reloads onto (`finishSync`). Every write the board makes — a puck edit, a new puck, a
+  // delete, an issue, the views, the settings — goes through `trackWrite`.
+  var writesInFlight = 0, writesStarted = 0;
+  function settleWrite() { writesInFlight = Math.max(0, writesInFlight - 1); }
+  function trackWrite(p) {
+    writesInFlight++;
+    writesStarted++;
+    p.then(settleWrite, settleWrite);
+    return p;
+  }
   function writePuck(item, message, edit) {
     var before = writeChains[item.id] || Promise.resolve();
     var run = before.catch(function () {}).then(function () { return writePuckNow(item, message, edit); });
     writeChains[item.id] = run;
-    return run;
+    return trackWrite(run);
   }
   function writePuckNow(item, message, edit) {
     // Queued before a delete promoted another file to this puck: the edit was meant for the
@@ -11390,7 +11528,7 @@
     if (!window.confirm("Create a GitHub issue “" + item.title + "” in " + item.repoName + " and link it to this puck?")) return;
     var token = ghToken();
     toast("Creating issue…");
-    fetch("https://api.github.com/repos/" + item.repo + "/issues", {
+    trackWrite(fetch("https://api.github.com/repos/" + item.repo + "/issues", {
       method: "POST",
       headers: { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "Content-Type": "application/json" },
       body: JSON.stringify({ title: item.title, body: "From the roadmap board: " + item.sourceUrl }),
@@ -11411,14 +11549,15 @@
       if (linking) linking.then(function (err) {
         if (err) toast("✗ Issue #" + data.number + " was created in " + item.repo + " but not linked (" + err.message + ") — link it with Link issue, or close it", true);
       });
-    }).catch(function (err) { toast("✗ " + (err && err.message || "issue failed"), true); });
+    })).catch(function (err) { toast("✗ " + (err && err.message || "issue failed"), true); });
   }
 
 
   // Delete a puck: remove its markdown file from the source repo (read sha →
   // DELETE). Git-native — the file is gone from the board, git history keeps it.
   // For genuine junk; "won't do but keep the record" is `status: cancelled`.
-  function commitDelete(item) {
+  function commitDelete(item) { return trackWrite(commitDeleteNow(item)); }
+  function commitDeleteNow(item) {
     var token = ghToken();
     var api = "https://api.github.com/repos/" + item.repo + "/contents/" + item.sourcePath.split("/").map(encodeURIComponent).join("/");
     var branch = branchOf(item);
@@ -11761,6 +11900,9 @@
 
   // Create a new file via the Contents API (no sha = create; 422 = already exists).
   function commitCreate(repo, path, branch, content, message) {
+    return trackWrite(commitCreateNow(repo, path, branch, content, message));
+  }
+  function commitCreateNow(repo, path, branch, content, message) {
     var token = ghToken();
     var api = "https://api.github.com/repos/" + repo + "/contents/" + path.split("/").map(encodeURIComponent).join("/");
     return fetch(api, {
@@ -11895,7 +12037,9 @@
     newBtns = ["sideNew", "topNew"].map(function (id) { return document.getElementById(id); }).filter(Boolean);
     newBtns.forEach(function (b) {
       b.hidden = !ghToken();
-      b.addEventListener("click", openNewPuckPanel);
+      // The drawer's own New: the panel opens over the board, so the drawer goes, as it
+      // does for search. Left open it stood behind the panel and was still up after Cancel.
+      b.addEventListener("click", function () { maybeCloseMenu(); openNewPuckPanel(); });
     });
     syncWrap = document.getElementById("syncWrap");
     syncBtn = document.getElementById("syncNow");
@@ -12210,7 +12354,8 @@
     return wrap;
   }
   // Commit board.config.json (read sha → merge → PUT) to the aggregator repo.
-  function commitConfig(repo, next) {
+  function commitConfig(repo, next) { return trackWrite(commitConfigNow(repo, next)); }
+  function commitConfigNow(repo, next) {
     var token = ghToken();
     var api = "https://api.github.com/repos/" + repo + "/contents/board.config.json";
     var headers = { Authorization: "Bearer " + token, Accept: "application/vnd.github+json" };
@@ -12344,6 +12489,25 @@
     // not inside the detail pane — and a picker left standing would write to the
     // puck you just navigated away from.
     closeSurfaces();
+    // Back and Forward restore the *whole* entry, search included, and the board has to
+    // follow it. Only the hash was read here, so leaving a puck by the sidebar (the puck's
+    // entry rewritten to `?view=ready`) and pressing Back gave a URL of `""` over the Ready
+    // board — and a reload of that URL drew a third. The link is the board: read again.
+    var ours = ownBack;
+    ownBack = false;
+    if (ours) {
+      // Put the board's own state back into the entry it landed on.
+      if (location.search !== viewParams()) { try { history.replaceState(history.state, "", location.pathname + viewParams() + location.hash); } catch (e) {} }
+    } else if (location.search !== viewParams()) {
+      state.query = "";
+      state.focus = "all";
+      state.fromView = null;
+      readUrl();
+      var landed = activeSavedView();
+      if (landed) state.fromView = landed.name;
+      refreshNav();
+      renderBoard();
+    }
     var it = itemFromHash();
     if (it) {
       if (!(currentDetailItem && currentDetailItem.id === it.id && document.body.classList.contains("viewing-puck"))) openDetail(it);
