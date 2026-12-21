@@ -118,7 +118,11 @@ async function pucksAdapter(repo, branch, source) {
 
     // Creation date: an explicit `created:` wins; otherwise derive it from git
     // (first commit that added the file) so it needs no hand upkeep.
-    const created = data.created ? String(data.created) : await repo.firstCommitDate(relPath);
+    // Both dates through `normalizeDate`, as `target` is: they are compared as strings, so
+    // a hand-written `updated: 3 nov 2026` sorted after every ISO date — the most recently
+    // updated puck on the board — and `daysSince` read it as no date, so it never went
+    // stale. A value that is not a real date is no date; `created` then comes from git.
+    const created = normalizeDate(data.created) || await repo.firstCommitDate(relPath);
 
     items.push({
       slug,
@@ -127,7 +131,7 @@ async function pucksAdapter(repo, branch, source) {
       // Optional priority (urgent/high/medium/low) or null when unset.
       priority: normalizePriority(data.priority),
       tags: Array.isArray(data.tags) ? data.tags : data.tags ? [String(data.tags)] : [],
-      updated: data.updated ? String(data.updated) : "",
+      updated: normalizeDate(data.updated) || "",
       created: created || null,
       // Optional horizon (YYYY-MM-DD) or null. Stored exact so it sorts and
       // compares as a plain string; the board shows it coarsely ("nov 2026") so a

@@ -70,7 +70,7 @@ order: 10
 | `title`   | yes      | Short heading for the board. Quote it if it contains a `:`. |
 | `status`  | yes      | One of `inbox`, `now`, `next`, `later`, `done`, `cancelled`. See lifecycle. |
 | `priority`| no       | One of `urgent`, `high`, `medium`, `low`. Omit for "no priority". Orthogonal to `status` — *when* vs *how much it matters*. Renders as a signal badge; the board can sort by it. |
-| `updated` | yes      | `YYYY-MM-DD`, last touched. The aggregator sorts and shows freshness on it. |
+| `updated` | yes      | `YYYY-MM-DD`, last touched. The aggregator sorts and shows freshness on it. Anything that is not a real date reads as no date. |
 | `created` | no       | `YYYY-MM-DD`. Usually omit — the aggregator derives it from the file's first commit. `roadmap new` stamps it for you. Set it by hand only to override that. |
 | `target`  | no       | `YYYY-MM-DD` — the horizon: roughly when this should land. Omit for "no horizon" (most pucks). Orthogonal to `status` and `priority`: *when* in the calendar, not *when* in the queue. The board shows it coarsely ("Nov 2026") and flags it once it has passed. Set with `roadmap target <slug> <date>` — a bare month (`2026-11`) means the end of that month. |
 | `tags`    | no       | Areas, e.g. `[editor]`, `[auth]`. Inline array. Used for filtering. |
