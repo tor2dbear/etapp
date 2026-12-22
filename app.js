@@ -1226,9 +1226,13 @@
   //
   // **Three levels, and the order is the contract: the URL wins, then the view's memory,
   // then the board's defaults.** A shared link is what the product promises — it has to
-  // draw the same board for whoever opens it — so a link that names a setting beats the
-  // memory and, as `applyParams` already said, is never written into it: someone else's
-  // view must not quietly become yours.
+  // draw the same board for whoever opens it — so a link that names *any* display setting
+  // owns the whole display (`readUrl`: the memory is not laid under it), and, as
+  // `applyParams` already said, is never written into it: someone else's view must not
+  // quietly become yours. A link naming no display key is a place, and gets the memory.
+  // Turning a knob on a display link adopts that board, the link's whole display, as the
+  // view's memory — the reader's own archive or sort under it is replaced, not merged in,
+  // because what is stored is what is on screen.
   var DISPLAY_STORE = "roadmap-display";
   // Every key in `VIEW_KEYS` except the two that are not display. `view` is the view's
   // own identity — it is what the memory is keyed *by*. `q` is the filter, which
@@ -1516,6 +1520,24 @@
     // has a memory like every other.
     var focus = canonicalView(got.view || "all");
     if (!VIEWS[focus]) focus = "all";
+    // A link that names *any* display key owns the whole display: what it leaves out is the
+    // default, not the reader's memory. Per key, the reader's memory filled the gaps — the
+    // board's writer only spells non-defaults, so no link could say "archive off" — and
+    // `?group=repo` from a colleague opened with the reader's own archive and sort under
+    // it: different cards, under a link that was an answer. A link naming none of them —
+    // `?view=ready`, `?q=tag:ui`, a bookmark — is a place, and opens as you left it.
+    //
+    // Owned by what the link *does*, not by which keys it carries: `?sort=bogus`, `?done=0`
+    // or `?group=status` name a key and change nothing, and their address is rewritten to
+    // `/` — whose reload then brought the memory back. And by the keys the Display dot asks
+    // about (`DISPLAY_LINK_KEYS`), which leave out the layout: `?layout=list` is how to read
+    // a board, not which board, and lays itself over the reader's own.
+    if (DISPLAY_LINK_KEYS.some(function (k) { return got[k] != null; })) {
+      clearDisplay();
+      applyParams(got);
+      var o = viewParamObject();
+      if (DISPLAY_LINK_KEYS.some(function (k) { return o[k] != null; })) { refreshDisplayDot(); return; }
+    }
     restoreDisplay(focus);
     applyParams(got);
   }
@@ -7638,7 +7660,13 @@
       // pucks row advertised a number its own click would not produce — and
       // `viewsShown` gates on these, so a row could vanish while its memory would have
       // filled it.
-      qs[k] = parseQuery(VIEWS[k]).concat(ARCHIVABLE[k] && !willShowDone(k) ? [NOT_DONE] : []);
+      // Except the row you are standing in, which counts the board in front of you: under a
+      // link that owns the display (`readUrl`) that is not the view's memory, and the pressed
+      // row's number disagreed with the board it named. Only that row — every other row, and
+      // the repo and agent rows (`placeCounts`), count where a click would take you, which is
+      // the memory, since a click restores it.
+      var showing = k === state.focus && !state.fromView ? !!state.showDone : willShowDone(k);
+      qs[k] = parseQuery(VIEWS[k]).concat(ARCHIVABLE[k] && !showing ? [NOT_DONE] : []);
     });
     DATA.items.forEach(function (it) {
       Object.keys(qs).forEach(function (k) { if (runQuery(it, qs[k])) c[k]++; });
