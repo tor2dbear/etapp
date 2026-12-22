@@ -11,6 +11,7 @@
 //
 // Node builtins only, nothing to install: the product ships no test runner and no browser.
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
@@ -141,7 +142,11 @@ export function bundleGuard(SERVED) {
 // file's `import.meta.url`: the root is its parent's parent, and it only runs when that file
 // is the one Node was started with — imported, it is just the functions.
 export async function runGuard(scriptUrl, guard) {
-  if (!(process.argv[1] && fileURLToPath(scriptUrl) === process.argv[1])) return;
+  // Real paths on both sides: Node resolves import.meta.url, argv keeps what was typed, and
+  // through a symlink the guard returned here and exited 0 — a pass that checked nothing.
+  let main = false;
+  try { main = realpathSync(fileURLToPath(scriptUrl)) === realpathSync(process.argv[1]); } catch { /* not the entry point */ }
+  if (!main) return;
   const root = fileURLToPath(new URL("..", scriptUrl));
   const problems = report(await guard.auditBundle(root));
   if (problems.length) {
