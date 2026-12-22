@@ -984,9 +984,20 @@
   // The same text as the palette's box shows it — spelled, so that the next keystroke,
   // which re-parses the box, reads it back as text: `"-wip"` shown bare as `-wip` became
   // "everything without wip" after one space.
-  function queryTextSpelled() {
-    return parseQuery(state.query).filter(function (t) { return t.field === "text" && !t.neg; })
-      .map(function (t) { return textSpelling(t.values[0]); }).join(" ");
+  //
+  // Read from the query's own tokens. (A link's text arrives lowercased all the same — the
+  // query is canonicalised as it is read — so `?q=Ship` reopens as `ship`; what is typed
+  // keeps its case, which is what quick capture needs.)
+  function queryTextSpelled() { return textTokens(state.query).map(textSpelling).join(" "); }
+  // The positive free-text tokens of a string, in the case they were written.
+  function textTokens(str) {
+    var out = [];
+    tokenize(String(str || "")).forEach(function (o) {
+      if (o.lit) { if (!o.neg) out.push(o.tok); return; }
+      var t = parseQuery(o.tok)[0];
+      if (t && t.field === "text" && !t.neg) out.push(o.tok);
+    });
+    return out;
   }
 
   // ── the URL: the query's third face ─────────────────────────────────────────
@@ -2645,7 +2656,7 @@
     document.body.appendChild(modalBackdrop);
     document.addEventListener("keydown", function (e) {
       // Defer to the palette/help layers — their own Escape unwinds them first.
-      if (e.key !== "Escape" || cmdkVisible() || helpOpen()) return;
+      if (e.key !== "Escape" || composing(e) || cmdkVisible() || helpOpen()) return;
       // Nor while the body is being written. Escape out of habit — to leave the field, to
       // dismiss something — closed the whole puck and the text with it. Save and Cancel
       // are the editor's two ways out; Escape is neither.
@@ -3992,7 +4003,7 @@
       if (opts.onClose) opts.onClose();
     }
     function onKey(e) {
-      if (closed || e.key !== "Escape") return; // Tab is the layer stack's job, for every layer
+      if (closed || e.key !== "Escape" || composing(e)) return; // Tab is the layer stack's job, for every layer
       // Anything stacked above a surface owns the keyboard: the help overlay, the
       // palette, and the New/Settings/token panels. Otherwise Escape dismisses a
       // surface nobody can see and leaves the visible layer standing. Asking "is
@@ -7665,7 +7676,13 @@
       // row's number disagreed with the board it named. Only that row — every other row, and
       // the repo and agent rows (`placeCounts`), count where a click would take you, which is
       // the memory, since a click restores it.
-      var showing = k === state.focus && !state.fromView ? !!state.showDone : willShowDone(k);
+      //
+      // "The row you are standing in" is the *pressed* row, by the sidebar's own predicate
+      // (`buildFocusControl`): inside a place or a saved view no built-in row is pressed,
+      // and All pucks counted the board's archive while its click restored the memory's
+      // (Codex, #89).
+      var pressed = k === state.focus && !state.fromView && !placeActive() && !activeSavedView();
+      var showing = pressed ? !!state.showDone : willShowDone(k);
       qs[k] = parseQuery(VIEWS[k]).concat(ARCHIVABLE[k] && !showing ? [NOT_DONE] : []);
     });
     DATA.items.forEach(function (it) {
@@ -8623,16 +8640,26 @@
       .slice(0, 3)
       .map(function (t) { return { __tag: t, count: tagCounts[t] }; });
     // Pucks by title (startsWith ranks above a mid-string hit).
+    // Every text term, as the board matches them — not the joined phrase: `ship friday` found
+    // the card on the board and nothing here. Terms, not words: a quoted `"ship friday"` is one
+    // term on the board, and splitting it suggested a title that does not hold the phrase.
+    var words = parseQuery(state.query).filter(function (t) { return t.field === "text" && !t.neg; })
+      .map(function (t) { return t.values[0]; });
+    if (!words.length) words = q.split(/\s+/).filter(Boolean);
     var starts = [], contains = [];
     DATA.items.forEach(function (it) {
-      var i = it.title.toLowerCase().indexOf(q);
-      if (i === 0) starts.push(it);
-      else if (i > 0) contains.push(it);
+      var t = it.title.toLowerCase();
+      if (!words.every(function (w) { return t.indexOf(w) !== -1; })) return;
+      if (t.indexOf(words[0]) === 0) starts.push(it);
+      else contains.push(it);
     });
     var out = matchedCmds.concat(tags).concat(starts.concat(contains).slice(0, 6));
     // Quick-capture: type a line → create an inbox stub straight from ⌘K.
     // Only where a puck can be created: with no pucks source there is nowhere to put one.
-    if (ghToken() && raw && defaultCaptureRepo()) out.push({ __create: true, title: raw });
+    // The title as typed, field terms left out: the parsed text is lowercased, and a capture
+    // of `Fix Login Bug on iOS` arrived as `fix login bug on ios`.
+    var title = cmdkVisible() ? textTokens(searchInput.value).join(" ") : raw;
+    if (ghToken() && raw && defaultCaptureRepo()) out.push({ __create: true, title: title || raw });
     return out;
   }
 
@@ -8753,7 +8780,7 @@
   // keystroke, so searching for a title can't quietly drop the filters behind it.
   // Type `status:now` here and it still becomes a filter — it just replaces that
   // field rather than everything.
-  var paletteBase = [];
+  var paletteBase = [], paletteText = [], cmdkReturn = null;
   var popCmdkLayer = null;
   function openCmdk() {
     if (!cmdkOverlay) return;
@@ -8762,28 +8789,48 @@
     // Takes the top of the stack, so a sheet underneath goes inert and Tab can't
     // walk out of the palette into it.
     popCmdkLayer = pushLayer([cmdkOverlay]);
-    paletteBase = parseQuery(state.query).filter(function (t) { return t.field !== "text"; });
+    // Negated text is a predicate like any field term (`-ship`): it stays under the typing.
+    // Positive text is what the box edits, and what was there at open comes back on close.
+    var terms = parseQuery(state.query);
+    paletteBase = terms.filter(function (t) { return t.field !== "text" || t.neg; });
+    paletteText = terms.filter(function (t) { return t.field === "text" && !t.neg; });
+    cmdkReturn = document.activeElement;
     searchInput.value = queryTextSpelled();
     updateSearchClear();
     searchInput.focus();
     searchInput.select();
     updateSuggestions();
   }
-  function closeCmdk() {
+  function closeCmdk(commit) {
     if (!cmdkOverlay || cmdkOverlay.hidden) return;
     cmdkOverlay.hidden = true;
     document.body.classList.remove("cmdk-open");
     if (popCmdkLayer) { popCmdkLayer(); popCmdkLayer = null; }
-    // The palette is navigation, not a lingering board filter — its free text is
-    // dropped on close, as before. Field terms are different: `status:now` typed
-    // here is a *filter*, indistinguishable from one built in the panel, so it
-    // stays and shows up as a chip. Text goes, predicates remain.
-    if (searchInput.value) {
-      searchInput.value = "";
-      setQueryTerms(parseQuery(state.query).filter(function (t) { return t.field !== "text"; }));
-      updateSearchClear();
-    }
+    // The palette is navigation, not a lingering board filter — the free text typed in it
+    // is dropped on close, and the text that was there when it opened comes back. That
+    // text is a link's or a commit's, not the palette's: dropping it, as this did, turned
+    // `?q=ui` into the whole board for opening ⌘K and pressing Escape. Field terms and
+    // negated text are filters, indistinguishable from ones built in the panel, so they
+    // stay and show as chips. Enter with no row chosen commits the typed text instead.
+    var keep = parseQuery(state.query).filter(function (t) { return t.field !== "text" || t.neg; });
+    var text = commit ? parseQuery(state.query).filter(function (t) { return t.field === "text" && !t.neg; }) : paletteText;
+    // Compared as a set of terms, not as a string: the same terms rebuilt in another order
+    // would rewrite a link's address for opening and closing the palette.
+    var spell = function (ts) { return ts.map(function (t) { return serializeTerms([t]); }).sort().join(" "); };
+    searchInput.value = "";
+    updateSearchClear();
+    if (spell(keep.concat(text)) !== spell(parseQuery(state.query))) setQueryTerms(keep.concat(text));
+    paletteText = [];
     hideSuggestions();
+    // Back to where focus was, if nothing has taken it: the palette left it on <body>. The
+    // hidden box still holds focus at this point when a key in it closed the palette, so it
+    // lets go first — which is also what puts an iOS keyboard away.
+    if (document.activeElement === searchInput) searchInput.blur();
+    var back = cmdkReturn;
+    cmdkReturn = null;
+    if (back && back.isConnected && back !== searchInput && (!document.activeElement || document.activeElement === document.body)) {
+      try { back.focus({ preventScroll: true }); } catch (e) {}
+    }
   }
   cmdkTriggers.forEach(function (t) { if (t) t.addEventListener("click", function () { openCmdk(); maybeCloseMenu(); }); });
   if (cmdkOverlay) cmdkOverlay.addEventListener("mousedown", function (e) { if (e.target === cmdkOverlay) closeCmdk(); });
@@ -8826,13 +8873,31 @@
     return true;
   }
 
+  // A key pressed while an input method is composing belongs to the composition: Escape there
+  // abandons a conversion (Japanese, Chinese, Korean), and closed the palette or the picker —
+  // query and all — instead. Every key handler asks this first.
+  function composing(e) { return !!(e.isComposing || e.keyCode === 229); }
+  // The modifier as the platform spells it. ⌘ was drawn everywhere, while off a Mac the
+  // handler (rightly) takes Ctrl.
+  var MOD_KEY = /Mac|iPhone|iPad|iPod/.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || "") ? "⌘" : "Ctrl";
+  // The view jumps: one table, read by the handler and by the help, so a jump cannot exist
+  // without its row again (`G S` did). `e` is kept beside `p`: it is what the row was called,
+  // and muscle memory is not worth breaking to save a letter nobody else uses — so it is
+  // not listed.
+  var G_JUMPS = table({ a: "all", r: "ready", i: "inbox", p: "parents", e: "parents", s: "standalone", t: "attention" });
+  var G_LISTED = ["a", "r", "i", "p", "s", "t"];
   // "G then <letter>" jumps to a view, Linear-style. A short-lived pending flag.
   var gPending = false, gTimer = null;
   function armG() { gPending = true; clearTimeout(gTimer); gTimer = setTimeout(function () { gPending = false; }, 1200); }
   function clearG() { gPending = false; clearTimeout(gTimer); }
 
   document.addEventListener("keydown", function (e) {
-    var k = e.key.toLowerCase();
+    if (composing(e)) return;
+    // `key` can be missing (Chrome's autofill dispatches such a keydown), and on a
+    // non-Latin layout it is the layout's letter: Ctrl+K arrives as "л". The physical
+    // key answers for a letter the board's table cannot spell.
+    var k = (e.key || "").toLowerCase();
+    if (k.length === 1 && /[^\x00-\x7f]/.test(k) && /^Key[A-Z]$/.test(e.code || "")) k = e.code.slice(3).toLowerCase();
 
     // ⌘K / Ctrl-K toggles the palette from anywhere (even while typing).
     if ((e.metaKey || e.ctrlKey) && k === "k") {
@@ -8876,15 +8941,14 @@
       var jumped = true;
       // Samma tillgänglighetsvillkor som sidomenyn, titelväxlaren och paletten:
       // en vy som inte finns i någon av dem ska inte nås av en genväg heller.
-      var open = dict();
-      viewsShown(viewCounts()).forEach(function (g) { g.keys.forEach(function (x) { open[x] = 1; }); });
-      // `e` is kept beside `p`: it is what the row was called, and muscle memory is not
-    // worth breaking to save a letter nobody else uses.
-    var want = table({ a: "all", r: "ready", i: "inbox", p: "parents", e: "parents", s: "standalone", t: "attention" })[k];
-      if (want && open[want]) setFocus(want);
+      var want = G_JUMPS[k];
+      if (want && shownViews()[want]) setFocus(want);
       else jumped = false;
       clearG();
-      if (jumped) { e.preventDefault(); return; }
+      // A second key after G belongs to the G, jump or not: falling through ran it as its
+      // own command — `g` then `p` on a puck opened the priority picker.
+      if (jumped) e.preventDefault();
+      return;
     }
 
     // Field shortcuts only make sense with a puck open — and only when no surface
@@ -8907,30 +8971,51 @@
   });
 
   // ── shortcut help overlay ("?") ──
-  var SHORTCUTS = [
-    { keys: ["C"], desc: "Capture a new puck" },
-    { keys: ["/"], desc: "Search / command palette" },
-    { keys: ["⌘", "K"], desc: "Command palette" },
-    { keys: ["G", "then", "A"], desc: "Go to All pucks" },
-    { keys: ["G", "then", "R"], desc: "Go to Ready" },
-    { keys: ["G", "then", "I"], desc: "Go to Inbox" },
-    { keys: ["G", "then", "P"], desc: "Go to Parents" },
-    { keys: ["G", "then", "T"], desc: "Go to Needs attention" },
-    { keys: ["S"], desc: "Set status (open puck)" },
-    { keys: ["P"], desc: "Set priority (open puck)" },
-    { keys: ["A"], desc: "Set agent (open puck)" },
-    { keys: ["L"], desc: "Edit labels (open puck)" },
-    { keys: ["Esc"], desc: "Close / back out" },
-    { keys: ["?"], desc: "This help" },
-  ];
-  var popHelpLayer = null;
+  function shownViews() {
+    var open = dict();
+    viewsShown(viewCounts()).forEach(function (g) { g.keys.forEach(function (x) { open[x] = 1; }); });
+    return open;
+  }
+  // Built when the help opens, from what the handler will actually do here: the view jumps
+  // from `G_JUMPS` for the views this board shows, and the keys that write only with a token.
+  // A hand-kept list drifted (`G S` worked and was never listed; `C` was listed for a reader
+  // who cannot create anything).
+  function shortcutRows() {
+    var rows = [];
+    if (ghToken()) rows.push({ keys: ["C"], desc: "Capture a new puck" });
+    rows.push({ keys: ["/"], desc: "Search / command palette" });
+    rows.push({ keys: [MOD_KEY, "K"], desc: "Command palette" });
+    var open = shownViews();
+    G_LISTED.forEach(function (letter) {
+      var v = G_JUMPS[letter];
+      if (open[v] && VIEW_DEFS[v]) rows.push({ keys: ["G", "then", letter.toUpperCase()], desc: "Go to " + VIEW_DEFS[v].label });
+    });
+    if (ghToken()) {
+      rows.push({ keys: ["S"], desc: "Set status (open puck)" });
+      rows.push({ keys: ["P"], desc: "Set priority (open puck)" });
+      rows.push({ keys: ["A"], desc: "Set agent (open puck)" });
+      rows.push({ keys: ["L"], desc: "Edit labels (open puck)" });
+    }
+    rows.push({ keys: ["Esc"], desc: "Close / back out" });
+    rows.push({ keys: ["?"], desc: "This help" });
+    return rows;
+  }
+  var popHelpLayer = null, helpReturn = null;
   function closeShortcutHelp() {
     var o = document.querySelector(".shortcut-help");
     if (o) o.remove();
     if (popHelpLayer) { popHelpLayer(); popHelpLayer = null; }
+    // Back to where focus was: the layer stack only hands focus on when another layer is
+    // left, and a desktop popover is not one, so closing dropped it on <body>.
+    var back = helpReturn;
+    helpReturn = null;
+    if (back && back.isConnected && (document.activeElement === document.body || !document.activeElement)) {
+      try { back.focus({ preventScroll: true }); } catch (e) {}
+    }
   }
   function toggleShortcutHelp() {
     if (helpOpen()) { closeShortcutHelp(); return; }
+    helpReturn = document.activeElement;
     var overlay = el("div", "shortcut-help");
     var card = el("div", "sc-card");
     var head = el("div", "sc-head");
@@ -8944,7 +9029,10 @@
     head.appendChild(x);
     card.appendChild(head);
     var list = el("div", "sc-list");
-    SHORTCUTS.forEach(function (s) {
+    // Reachable by keyboard on a short window, where it overflows: the close button was the
+    // only stop, and no key could scroll the rows below the fold.
+    list.tabIndex = 0;
+    shortcutRows().forEach(function (s) {
       var row = el("div", "sc-row");
       var keys = el("div", "sc-keys");
       s.keys.forEach(function (kk) {
@@ -8975,6 +9063,7 @@
   var searchClear = document.getElementById("searchClear");
   searchClear.appendChild(icon("x", "x-icn"));
   var cmdkHint = document.getElementById("cmdkHint");
+  if (cmdkHint) cmdkHint.textContent = MOD_KEY === "⌘" ? "⌘K" : "Ctrl K";
   function updateSearchClear() { searchClear.hidden = !searchInput.value; if (cmdkHint) cmdkHint.hidden = !!searchInput.value; }
 
   searchInput.addEventListener("input", function (e) {
@@ -8995,13 +9084,19 @@
   searchClear.addEventListener("pointerdown", function (e) {
     e.preventDefault();
     searchInput.value = "";
-    state.query = "";
-    renderBoard();
+    // The text the box holds, not every filter behind it: the box never showed those, and a
+    // ✕ inside it that also took `status:now` away was more than it said. And for good —
+    // the text from when the palette opened is not brought back on close either.
+    paletteText = [];
+    setQueryTerms(parseQuery(state.query).filter(function (t) { return t.field !== "text" || t.neg; }));
     hideSuggestions();
     updateSearchClear();
     searchInput.focus();
   });
   searchInput.addEventListener("keydown", function (e) {
+    // Enter or an arrow that confirms or moves an input method's candidate is the IME's:
+    // it chose the highlighted row (a capture, mid-word) or closed the palette.
+    if (composing(e)) return;
     var n = suggestItems.length;
     if (e.key === "ArrowDown" && n) {
       e.preventDefault();
@@ -9015,11 +9110,11 @@
       // Only open a suggestion the user actually arrowed to; otherwise Enter just
       // commits the search — dismiss the dropdown/keyboard and show the filtered
       // board (the query is already applied live).
+      // With no row it commits: the palette closes over the filtered board and the typed
+      // text stays. It used to blur the box and leave the overlay up, with nothing focused
+      // and every key going nowhere. (Escape is the document's: it closes the palette.)
       if (suggestIndex >= 0 && n) { e.preventDefault(); chooseSuggestion(suggestItems[suggestIndex]); }
-      else { hideSuggestions(); searchInput.blur(); }
-    } else if (e.key === "Escape") {
-      if (n) hideSuggestions();
-      else searchInput.blur();
+      else { e.preventDefault(); closeCmdk(true); }
     }
   });
   // iOS keeps the keyboard up until the field is explicitly blurred — a tap on a
@@ -10340,7 +10435,7 @@
   // In the capture phase, and the key stops here: the drawer opens *over* a puck page,
   // whose own Escape listener was registered first, so one press closed both.
   document.addEventListener("keydown", function (e) {
-    if (e.key !== "Escape" || !appEl || !appEl.classList.contains("menu-open") || !drawerMq.matches) return;
+    if (e.key !== "Escape" || composing(e) || !appEl || !appEl.classList.contains("menu-open") || !drawerMq.matches) return;
     if (openSurfaces.length || cmdkVisible() || helpOpen() || anyModalOpen()) return;
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -12608,7 +12703,7 @@
       document.body.classList.remove("modal-open");
     }
     function onEsc(e) {
-      if (e.key !== "Escape" || cmdkVisible() || helpOpen()) return;
+      if (e.key !== "Escape" || composing(e) || cmdkVisible() || helpOpen()) return;
       // A surface opened *from inside* the panel — the Repo picker in New puck — is a
       // layer above it and owns the press. Without this the panel's capture listener
       // ran first and the surface never saw the key: one press closed the whole form
