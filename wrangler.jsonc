@@ -5,7 +5,7 @@
   //
   // Set "name" to your Worker's name. For a custom domain, add a "routes" entry
   // with custom_domain:true (it claims the hostname + DNS on first deploy).
-  "name": "etapp",
+  "name": "my-etapp",
   "compatibility_date": "2026-08-15",
   "preview_urls": true,
   "assets": { "directory": "." }

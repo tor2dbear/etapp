@@ -51,7 +51,9 @@ token with `repo` scope. The built-in
 `GITHUB_TOKEN` reads only this repo, so without it the run stops and names the source it
 could not clone. The board is public: a private source's pucks are published on it.
 
-**Prefer Cloudflare Workers?** Deploy with `npm run deploy` (`wrangler.jsonc`) —
+**Prefer Cloudflare Workers?** Run `npm run harvest` first (the board's data is built, not
+committed), then deploy with `npm run deploy` (`wrangler.jsonc`). Nothing refreshes it on a
+schedule there: that is what the Pages workflow does. The npm script —
 the npm script runs the bundle guard first, a bare `wrangler deploy` does not
 and disable the Pages workflow — the board is the same static bundle either way.
 
