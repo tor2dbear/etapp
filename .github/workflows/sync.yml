@@ -59,32 +59,34 @@ jobs:
           # .git/config). `clone -c` writes it into the clone's own config, so the blobs a
           # treeless clone fetches later are authenticated too.
           auth=()
-          if [ -n "${SOURCES_TOKEN:-}" ]; then
-            basic=$(printf 'x-access-token:%s' "$SOURCES_TOKEN" | base64 -w0)
+          token=$(printf '%s' "${SOURCES_TOKEN:-}" | tr -d '[:space:]')
+          if [ -n "$token" ]; then
+            basic=$(printf 'x-access-token:%s' "$token" | base64 -w0)
             # Both forms: the encoded one is as good as the token to anyone who reads it.
-            echo "::add-mask::$SOURCES_TOKEN"
+            echo "::add-mask::$token"
             echo "::add-mask::$basic"
             auth=(-c "http.https://github.com/.extraheader=AUTHORIZATION: basic $basic")
           fi
+          # The configured branch, then the default one. Treeless: full history (each
+          # puck's creation date) with file contents fetched on demand.
+          clone() {
+            git clone "$@" --filter=blob:none --branch "$branch" "https://github.com/$repo" "$RUNNER_TEMP/sources/$repo" \
+              || git clone "$@" --filter=blob:none "https://github.com/$repo" "$RUNNER_TEMP/sources/$repo"
+          }
           failed=()
           repos=$(node -e "for (const s of require('./sources.json').sources) console.log(s.repo, s.branch || require('./sources.json').defaultBranch || 'main')")
           while read -r repo branch; do
             [ -z "$repo" ] && continue
             echo "Cloning $repo@$branch"
-            # --filter=blob:none keeps full commit history (needed to derive each
-            # puck's creation date) while fetching file contents on demand, so it
-            # stays nearly as light as a shallow clone.
-            git clone "${auth[@]}" --filter=blob:none --branch "$branch" \
-              "https://github.com/$repo" "$RUNNER_TEMP/sources/$repo" \
-              || git clone "${auth[@]}" --filter=blob:none "https://github.com/$repo" "$RUNNER_TEMP/sources/$repo" \
-              || failed+=("$repo")
+            # With the token, then without: an expired token is refused even by a public
+            # repo, and must not take the public sources down with it.
+            clone "${auth[@]}" || { [ ${#auth[@]} -gt 0 ] && clone; } || failed+=("$repo")
           done <<< "$repos"
-          # Every source is tried, then a failure stops the run: the board keeps its last
-          # committed data rather than publishing a harvest with a project missing. The
-          # message says what to fix.
+          # Every source is tried, then a failure stops the run: the board keeps what it
+          # last published rather than one with a project missing.
           if [ ${#failed[@]} -gt 0 ]; then
             for repo in "${failed[@]}"; do
-              echo "::error::Could not clone $repo — a private source needs a SOURCES_TOKEN secret with Contents: read on it; otherwise it was renamed or deleted."
+              echo "::error::Could not clone $repo. A private source needs a SOURCES_TOKEN secret with Contents: read on it, and a token that has not expired; otherwise it was renamed or deleted."
             done
             exit 1
           fi
