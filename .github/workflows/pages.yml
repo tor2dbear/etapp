@@ -98,9 +98,17 @@ jobs:
             done
             exit 1
           fi
+      # Where the board is published, so the harvest can compare against what is live: a
+      # source that had pucks there and returns none (a moved roadmap/, a renamed branch) is
+      # flagged instead of quietly vanishing. Tolerated while Pages is still off.
+      - name: Find the published board
+        id: pages
+        uses: actions/configure-pages@v5
+        continue-on-error: true
       - name: Harvest
         env:
           ROADMAP_LOCAL_ROOT: ${{ runner.temp }}/sources
+          ROADMAP_PREVIOUS_URL: ${{ steps.pages.outputs.base_url && format('{0}/data/roadmap.json', steps.pages.outputs.base_url) || '' }}
           # Linked-issue states: a private source's issues need SOURCES_TOKEN, used only
           # when the clone step found it good; either token lifts the rate limit.
           GITHUB_TOKEN: ${{ steps.clone.outputs.token_ok == 'true' && secrets.SOURCES_TOKEN || secrets.GITHUB_TOKEN }}

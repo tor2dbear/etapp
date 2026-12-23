@@ -23,8 +23,8 @@ jobs:
       - name: Every script parses
         run: |
           set -euo pipefail
-          find . -path ./node_modules -prune -o \( -name '*.js' -o -name '*.mjs' \) -type f -print0 \
-            | xargs -0 -n1 node --check
+          # Tracked files only: not node_modules, .git, or sources cloned for a local harvest.
+          git ls-files -z -- '*.js' '*.mjs' | xargs -0 -n1 node --check
       - name: Nothing unintended would be published
         run: node scripts/check-bundle.mjs
       - name: The roadmap CLI reads this repo's pucks
