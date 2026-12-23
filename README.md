@@ -44,6 +44,13 @@ That's it. The included workflow harvests your repos hourly (and on every push) 
 publishes to GitHub Pages — no other account, no secrets, nothing to run. A
 **custom domain** (optional, free) goes under Settings → Pages.
 
+**Private source repos** need one secret, `SOURCES_TOKEN`: a fine-grained token with
+*Contents: read* (and *Issues: read*, for linked issues) on them. A fine-grained token
+covers one owner; private sources under two (you and an organization) need a classic
+token with `repo` scope. The built-in
+`GITHUB_TOKEN` reads only this repo, so without it the run stops and names the source it
+could not clone. The board is public: a private source's pucks are published on it.
+
 **Prefer Cloudflare Workers?** Deploy with `npm run deploy` (`wrangler.jsonc`) —
 the npm script runs the bundle guard first, a bare `wrangler deploy` does not
 and disable the Pages workflow — the board is the same static bundle either way.
