@@ -50,6 +50,7 @@ jobs:
       # A private source needs SOURCES_TOKEN: a fine-grained token with Contents: read
       # (and Issues: read) on those repos. The built-in GITHUB_TOKEN reads only this repo.
       - name: Clone source repos (treeless, read-only)
+        id: clone
         env:
           SOURCES_TOKEN: ${{ secrets.SOURCES_TOKEN }}
         run: |
@@ -60,6 +61,17 @@ jobs:
           # treeless clone fetches later are authenticated too.
           auth=()
           token=$(printf '%s' "${SOURCES_TOKEN:-}" | tr -d '[:space:]')
+          # Is the token still good? An expired one is refused even by public repos and
+          # the issues API, so it is checked once and dropped with a warning, and the
+          # harvest below falls back to GITHUB_TOKEN rather than erasing every issue state.
+          if [ -n "$token" ]; then
+            code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" https://api.github.com/rate_limit || true)
+            if [ "$code" != "200" ]; then
+              echo "::warning::SOURCES_TOKEN was refused (HTTP $code): expired or revoked? Cloning and reading issues without it."
+              token=""
+            fi
+          fi
+          echo "token_ok=$([ -n "$token" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           if [ -n "$token" ]; then
             basic=$(printf 'x-access-token:%s' "$token" | base64 -w0)
             # Both forms: the encoded one is as good as the token to anyone who reads it.
@@ -94,9 +106,9 @@ jobs:
       - name: Harvest
         env:
           ROADMAP_LOCAL_ROOT: ${{ runner.temp }}/sources
-          # Linked-issue states: a private source's issues need SOURCES_TOKEN, and either
-          # token lifts the unauthenticated rate limit.
-          GITHUB_TOKEN: ${{ secrets.SOURCES_TOKEN || secrets.GITHUB_TOKEN }}
+          # Linked-issue states: a private source's issues need SOURCES_TOKEN, used only
+          # when the clone step found it good; either token lifts the rate limit.
+          GITHUB_TOKEN: ${{ steps.clone.outputs.token_ok == 'true' && secrets.SOURCES_TOKEN || secrets.GITHUB_TOKEN }}
         run: node scripts/harvest.mjs
 
       - name: Commit refreshed data (if changed)
