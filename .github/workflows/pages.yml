@@ -1,52 +1,48 @@
-name: Sync roadmap
+name: Build & deploy (GitHub Pages)
 
-# Harvests every source repo's roadmap into data/roadmap.json + the board and
-# commits the refreshed data back to main. Deployment is handled by Cloudflare
-# Workers Builds (connected to this repo, see wrangler.jsonc): every push to main
-# — including the data commit below — triggers a production deploy, so the board
-# stays fresh without a manual step.
+# Harvests every source repo's roadmap and publishes the board to GitHub Pages —
+# only GitHub required, no other account or secret. Enable Pages once
+# (Settings → Pages → Source: "GitHub Actions") and every push + hourly run
+# redeploys. Custom domain (optional, free): add it under Settings → Pages.
 #
-# Runs on a schedule (keeps the board in sync without touching the source repos),
-# on manual dispatch, and when the aggregator's own code changes. The data commit
-# must NOT carry [skip ci]: Cloudflare Workers Builds skips those, which would
-# stop the hourly data from ever deploying. It can't retrigger this workflow
-# anyway — the push trigger below only watches code paths, not data/** — so the
-# paths filter is the real loop-guard, and the data commit deploys freely.
+# Prefer Cloudflare Workers? Deploy with 'npm run deploy' (wrangler.jsonc)
+# and disable this workflow.
 
 on:
   schedule:
-    - cron: "17 * * * *" # hourly, off the top of the hour
+    - cron: "17 * * * *"
   workflow_dispatch:
   push:
     branches: [main]
     paths:
       - "sources.json"
       - "board.config.json"
+      - "roadmap/**"
       - "scripts/**"
       - "index.html"
-      - "app.js"
       - "format.js"
+      - "app.js"
       - "styles.css"
-      - ".github/workflows/sync.yml"
+      - "fonts/**"
+      - ".github/workflows/pages.yml"
 
 permissions:
-  contents: write # commit refreshed data back to the repo
+  contents: read
+  pages: write
+  id-token: write
 
 concurrency:
-  group: roadmap-sync
+  group: pages
   cancel-in-progress: true
 
 jobs:
-  harvest:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout aggregator
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-
       # A private source needs SOURCES_TOKEN: a fine-grained token with Contents: read
       # (and Issues: read) on those repos. The built-in GITHUB_TOKEN reads only this repo.
       - name: Clone source repos (treeless, read-only)
@@ -102,7 +98,6 @@ jobs:
             done
             exit 1
           fi
-
       - name: Harvest
         env:
           ROADMAP_LOCAL_ROOT: ${{ runner.temp }}/sources
@@ -110,16 +105,24 @@ jobs:
           # when the clone step found it good; either token lifts the rate limit.
           GITHUB_TOKEN: ${{ steps.clone.outputs.token_ok == 'true' && secrets.SOURCES_TOKEN || secrets.GITHUB_TOKEN }}
         run: node scripts/harvest.mjs
-
-      - name: Commit refreshed data (if changed)
+      - name: Assemble site (only the board ships)
         run: |
           set -euo pipefail
-          git config user.name "roadmap-bot"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/roadmap.json data/roadmap.js ROADMAP.md
-          if git diff --cached --quiet; then
-            echo "No roadmap changes — nothing to deploy."
-          else
-            git commit -m "chore: sync roadmap data"
-            git push
-          fi
+          mkdir -p _site
+          cp index.html format.js app.js styles.css _site/
+          [ -d fonts ] && cp -r fonts _site/fonts || true
+          [ -f ROADMAP.md ] && cp ROADMAP.md _site/ || true
+          cp -r data _site/data
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
